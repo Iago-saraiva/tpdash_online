@@ -113,7 +113,7 @@ export default function Movimentacoes() {
             { rotulo: "Produtos listados", valor: F.inteiro(d.kpis.produtos) },
             { rotulo: "Com movimento", valor: F.inteiro(d.kpis.com_mov), classe: "destaque" },
             ...(d.aba === "estoque"
-              ? [{ rotulo: "Lançamentos de entrada", valor: F.inteiro(d.kpis.entradas) }, { rotulo: "Lançamentos de saída", valor: F.inteiro(d.kpis.saidas) }]
+              ? [{ rotulo: "Movimentos de entrada", valor: F.inteiro(d.kpis.entradas) }, { rotulo: "Movimentos de saída", valor: F.inteiro(d.kpis.saidas) }]
               : [{ rotulo: "Lançamentos", valor: F.inteiro(d.kpis.lancamentos) }, { rotulo: "Valor dos itens", valor: F.compacto(d.kpis.valor, true), detalhe: F.moeda(d.kpis.valor) }]),
           ]} />}
         </div>
