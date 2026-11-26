@@ -12,6 +12,7 @@ import Inicio from "./telas/Inicio";
 import Movimentos from "./telas/Movimentos";
 import Movimentacoes from "./telas/Movimentacoes";
 import Financeiro from "./telas/Financeiro";
+import Fiscal from "./telas/Fiscal";
 import Estoque from "./telas/Estoque";
 import Cadastros from "./telas/Cadastros";
 import Frotas from "./telas/Frotas";
@@ -22,7 +23,7 @@ import { Chat } from "./componentes/Chat";
 
 // telas já em React (as demais continuam nas páginas antigas até serem migradas)
 const TELAS: Record<string, ComponentType> = {
-  inicio: Inicio, movimentos: Movimentos, movimentacoes: Movimentacoes, financeiro: Financeiro, estoque: Estoque,
+  inicio: Inicio, movimentos: Movimentos, movimentacoes: Movimentacoes, financeiro: Financeiro, fiscal: Fiscal, estoque: Estoque,
   cadastros: Cadastros, frotas: Frotas, relatorios: Relatorios, sql: Sql, admin: Admin,
 };
 

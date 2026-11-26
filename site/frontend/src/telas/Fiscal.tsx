@@ -1,0 +1,155 @@
+// Fiscal: notas emitidas (NF-e, NFC-e e NFS-e), situação na SEFAZ / prefeitura, pendências e detalhes da nota.
+import { useEffect, useState } from "react";
+import { opcoesGerais, type Opcoes } from "../api";
+import { DADOS } from "../dados";
+import { F, fmtData } from "../formatos";
+import { Kpis } from "../componentes/Kpis";
+import { Barras, Colunas, Rosca, type ItemBarra, type Serie } from "../componentes/Graficos";
+import { Tabela, type Celula, type DadosTabela, type Linha } from "../componentes/Tabela";
+import { Campos, useGaveta } from "../componentes/Gaveta";
+import { useAbrirDocumento } from "../componentes/Documento";
+import { Escolha, Exportar, FormFiltros, MultiEscolha, Periodo, Texto, useDados, useFiltros } from "../componentes/Filtros";
+
+interface Resp {
+  kpis: { qtd: number; autorizadas: number; valor_autorizado: number; canceladas: number; valor_cancelado: number; pendencias: number; rejeitadas: number; denegadas: number; digitacao: number; inutilizadas: number };
+  periodo: [string, string];
+  por_mes: Serie[]; por_situacao: ItemBarra[]; por_modelo: (ItemBarra & { qtd: number })[]; top_clientes: ItemBarra[];
+  pendencias: DadosTabela; tabela: DadosTabela; truncado: boolean; avisos: string[];
+}
+
+const PADRAO = { ini: "", fim: "", modelo: "", situacao: "", cliente: "", busca: "", filial: "" };
+const MODELOS = [{ cod: "55", nome: "NF-e (modelo 55)" }, { cod: "65", nome: "NFC-e (modelo 65)" }, { cod: "NFSE", nome: "NFS-e (serviço)" }];
+const COD_MODELO: Record<string, string> = { "NF-e": "55", "NFC-e": "65", "NFS-e": "NFSE" };
+const SITUACOES = ["Em digitação", "Rejeitada", "Autorizada", "Cancelada", "Denegada", "Inutilizada"].map((s) => ({ cod: s, nome: s }));
+const COR_SIT: Record<string, string> = {
+  Autorizada: "var(--serie-1)", Cancelada: "var(--serie-6)", Rejeitada: "var(--serie-8)", Denegada: "var(--serie-5)", "Em digitação": "var(--serie-4)", Inutilizada: "var(--serie-7)",
+};
+const CLASSE_SIT: Record<string, string> = { Autorizada: "entrada", Rejeitada: "critico", Denegada: "critico", "Em digitação": "atencao" };
+const OCULTAR = ["IDMOV", "STATUS_MOV", "CODCFO", "COD_VERIFICACAO", "CANCELAMENTO", "JUSTIFICATIVA", "TIPO_MOV", "FILIAL", "CSTAT", "DOCUMENTO"];
+const ROTULOS = { SITUACAO: "Situação", AUTORIZACAO: "Autorização", CHAVE: "Chave de acesso", NUMERO: "Número", SERIE: "Série", CSTAT: "Código", CODTMV: "Tipo mov." };
+
+const celula: Celula = (c, v) => {
+  if (c !== "SITUACAO" || !v) return null;
+  return { conteudo: <span className={"tag " + (CLASSE_SIT[v as string] || "")}>{v as string}</span> };
+};
+
+/** chave com espaços a cada 4 dígitos, como no DANFE */
+const chaveLegivel = (c: unknown) => (typeof c === "string" ? c.replace(/(.{4})/g, "$1 ").trim() : "");
+
+function Nota({ linha, cols }: { linha: Linha; cols: string[] }) {
+  const v = (n: string) => linha[cols.indexOf(n)] as string | number | null;
+  const abrirDoc = useAbrirDocumento();
+  const g = useGaveta();
+  const [copiado, setCopiado] = useState(false);
+  const chave = String(v("CHAVE") || "");
+  const sit = String(v("SITUACAO") || "");
+  const nfse = v("MODELO") === "NFS-e";
+  const inut = sit === "Inutilizada" || !v("IDMOV");
+  const copiar = () => {
+    navigator.clipboard?.writeText(chave).then(() => { setCopiado(true); setTimeout(() => setCopiado(false), 1800); }).catch(() => {});
+  };
+  return <>
+    <div className={"aviso " + (({ Autorizada: "ok", Cancelada: "neutro", Inutilizada: "neutro", "Em digitação": "atencao" } as Record<string, string>)[sit] || "erro")} style={{ marginBottom: 12 }}>
+      <strong>{sit}</strong>{v("CSTAT") ? ` · código ${v("CSTAT")}` : ""}{v("MOTIVO") ? ` · ${v("MOTIVO")}` : ""}
+    </div>
+    {inut ? <Campos pares={[
+      ["Modelo", `${v("MODELO")}${v("SERIE") ? " · série " + v("SERIE") : ""}`], ["Numeração inutilizada", v("NUMERO")],
+      ["Data", fmtData(v("EMISSAO"))], ["Autorização", fmtData(v("AUTORIZACAO"))], ["Protocolo", v("PROTOCOLO")],
+      ["Filial", v("FILIAL")], ["Justificativa", v("MOTIVO")],
+    ]} /> : <Campos pares={[
+      ["Modelo", `${v("MODELO")}${v("SERIE") ? " · série " + v("SERIE") : ""}`], ["Número", v("NUMERO")],
+      ["Emissão", fmtData(v("EMISSAO"))], ["Valor", F.moeda(v("VALOR") as number)],
+      ["Cliente", `${v("CODCFO") || ""} ${v("CLIENTE") || ""}`.trim()], ["CPF / CNPJ", v("CPF_CNPJ")],
+      ["Tipo de movimento", `${v("CODTMV") || ""} ${v("TIPO_MOV") || ""}`.trim()], ["Documento no Puma", v("DOCUMENTO")],
+      ["Autorização", fmtData(v("AUTORIZACAO"))], ["Protocolo", v("PROTOCOLO")],
+      ...(nfse ? [["Código de verificação", v("COD_VERIFICACAO")] as [string, string | number | null]] : []),
+      ...(v("CANCELAMENTO") ? [["Cancelada em", fmtData(v("CANCELAMENTO"))], ["Justificativa", v("JUSTIFICATIVA")]] as [string, string | number | null][] : []),
+    ]} />}
+    {chave && <div className="nota-chave">
+      <span>Chave de acesso</span>
+      <code>{chaveLegivel(chave)}</code>
+      <button className="btn pequeno" onClick={copiar}>{copiado ? "Copiada ✓" : "Copiar chave"}</button>
+    </div>}
+    {!inut && DADOS.usuario?.modulos.includes("movimentos") && (
+      <button className="btn" onClick={() => abrirDoc(v("IDMOV"), () => g.abrir({ titulo: tituloNota(linha, cols), corpo: <Nota linha={linha} cols={cols} /> }), "‹ Voltar para a nota")}>
+        Ver os itens do documento
+      </button>
+    )}
+  </>;
+}
+
+const tituloNota = (l: Linha, cols: string[]) => `${l[cols.indexOf("MODELO")]} ${l[cols.indexOf("NUMERO")] || ""}`.trim();
+
+export default function Fiscal() {
+  const f = useFiltros(PADRAO, { periodo: true });
+  const [o, setO] = useState<Opcoes | null>(null);
+  useEffect(() => { opcoesGerais().then(setO).catch(() => setO({})); }, []);
+  const { dados: d, carregando } = useDados<Resp>("/api/fiscal", f, o !== null);
+  const g = useGaveta();
+  const ini = f.form.ini || d?.periodo[0] || "", fim = f.form.fim || d?.periodo[1] || "";
+  const abrirNota = (r: Linha, cols: string[]) => g.abrir({ titulo: tituloNota(r, cols), corpo: <Nota linha={r} cols={cols} /> });
+  const k = d?.kpis;
+
+  return (
+    <div className={carregando ? "carregando" : ""} style={{ display: "contents" }}>
+      <FormFiltros f={f}>
+        <Periodo f={f} ini={ini} fim={fim} rotulo="Período · emissão" />
+        <MultiEscolha f={f} nome="modelo" rotulo="Modelo" lista={MODELOS} vazio="NF-e, NFC-e e NFS-e" unidade="modelos" />
+        <MultiEscolha f={f} nome="situacao" rotulo="Situação" lista={SITUACOES} vazio="Todas" unidade="situações" />
+        <label>Número ou chave<Texto f={f} nome="busca" placeholder="nº da nota ou chave de acesso" className="largo" /></label>
+        <label>Cliente<Texto f={f} nome="cliente" placeholder="código, nome ou CNPJ" /></label>
+        <label>Filial<Escolha f={f} nome="filial" auto lista={o?.filiais || []} vazio="Todas" /></label>
+      </FormFiltros>
+      {d?.avisos?.map((a, i) => <div key={i} className="aviso erro">{a}</div>)}
+      <div className="kpis">
+        {k && <Kpis lista={[
+          { rotulo: "Valor autorizado", valor: F.compacto(k.valor_autorizado, true), detalhe: F.moeda(k.valor_autorizado), classe: "destaque" },
+          { rotulo: "Notas autorizadas", valor: F.inteiro(k.autorizadas), detalhe: `de ${F.inteiro(k.qtd)} no filtro · ${fmtData(d!.periodo[0])} a ${fmtData(d!.periodo[1])}` },
+          { rotulo: "Canceladas", valor: F.inteiro(k.canceladas),
+            detalhe: [F.moeda(k.valor_cancelado), k.denegadas ? `${k.denegadas} denegada(s)` : "", k.inutilizadas ? `${k.inutilizadas} inutilizada(s)` : ""].filter(Boolean).join(" · ") },
+          { rotulo: "Com pendência", valor: F.inteiro(k.pendencias), classe: k.pendencias ? "critico" : "",
+            detalhe: k.pendencias ? [[k.rejeitadas, "rejeitada(s)"], [k.digitacao, "em digitação"]]
+              .filter(([n]) => n).map(([n, t]) => `${n} ${t}`).join(" · ") : "Nenhuma nota parada" },
+        ]} />}
+      </div>
+      <div className="grade">
+        <div className="cartao c8">
+          <div className="cartao-cab"><h2>Valor autorizado por mês <span className="sub">· por modelo</span></h2></div>
+          <div>{d && <Colunas series={d.por_mes} formato={F.moeda} moeda />}</div>
+        </div>
+        <div className="cartao c4">
+          <div className="cartao-cab"><h2>Por situação <span className="sub">· quantidade, clique para filtrar</span></h2></div>
+          <div>{d && <Rosca dados={d.por_situacao.map((x) => ({ ...x, cor: COR_SIT[x.rotulo] }))} rotuloTotal="notas"
+            onClick={(x) => f.aplicar({ situacao: x.rotulo })} />}</div>
+        </div>
+        {d && d.kpis.pendencias > 0 && (
+          <div className="cartao c12 pendencias-fiscais">
+            <div className="cartao-cab"><h2>Notas com pendência <span className="sub">· rejeitadas ou ainda em digitação · clique para ver o motivo</span></h2></div>
+            <div><Tabela dados={d.pendencias} ocultar={["IDMOV"]} rotulos={ROTULOS} celula={celula} porPagina={10}
+              onClick={(r) => {
+                const t = d.tabela, i = t.colunas.indexOf("IDMOV"), m = t.colunas.indexOf("MODELO");
+                const l = t.linhas.find((x) => x[i] === r[0] && x[m] === r[1]);
+                if (l) abrirNota(l, t.colunas);
+              }} /></div>
+          </div>
+        )}
+        <div className="cartao c6">
+          <div className="cartao-cab"><h2>Por modelo <span className="sub">· valor autorizado, clique para filtrar</span></h2></div>
+          <div>{d && <Barras dados={d.por_modelo.map((x) => ({ ...x, rotulo: `${x.rotulo} · ${F.inteiro(x.qtd)} notas` }))} formato={F.moeda} compacto moeda
+            larguraRotulo={140} onClick={(x) => f.aplicar({ modelo: COD_MODELO[x.rotulo.split(" ·")[0]] || "" })} />}</div>
+        </div>
+        <div className="cartao c6">
+          <div className="cartao-cab"><h2>10 maiores clientes <span className="sub">· valor autorizado, clique para filtrar</span></h2></div>
+          <div>{d && <Barras dados={d.top_clientes} formato={F.moeda} compacto moeda cor="var(--serie-3)"
+            onClick={(x) => { if (x.rotulo !== "Outros") f.aplicar({ cliente: x.rotulo }); }} />}</div>
+        </div>
+        <div className="cartao c12">
+          <div className="cartao-cab"><h2>Notas emitidas <span className="sub">· clique em uma nota para ver chave, protocolo e itens</span></h2>
+            <Exportar url="/api/fiscal" f={f} /></div>
+          <div><Tabela dados={d?.tabela || null} truncado={d?.truncado} ocultar={OCULTAR} rotulos={ROTULOS} celula={celula}
+            onClick={(r, cols) => abrirNota(r, cols)} /></div>
+        </div>
+      </div>
+    </div>
+  );
+}

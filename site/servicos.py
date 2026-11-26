@@ -1364,3 +1364,241 @@ def ficha_movimentos(banco, cfg, codcfo, limite, perm=None):
         "por_tipo": d["por_tipo"],
         "tabela": t, "truncado": d["truncado"],
     }
+
+
+# ======================================================================== fiscal (NF-e, NFC-e e NFS-e emitidas)
+# NF-e (modelo 55) e NFC-e (65) ficam em TMOVNFE; NFS-e em TMOVNFSE. As duas ligam no TMOV pelo IDMOV.
+# O XML (BLOB) nunca é lido aqui: só os campos de situação, chave e protocolo.
+MODELOS_FISCAIS = {"55": "NF-e", "65": "NFC-e", "NFSE": "NFS-e"}
+# STATUSNFE do Puma: 0 em digitação (não transmitida ou sem retorno), 1 autorizada, 2 cancelada, 3 denegada, 5 rejeitada
+_ST_NFE = {0: "Em digitação", 1: "Autorizada", 2: "Cancelada", 3: "Denegada", 5: "Rejeitada"}
+# STATUSNFSE do Puma: 0 não enviada, 1 enviada aguardando retorno, 2 rejeitada, 3 cancelada, 4 autorizada
+_ST_NFSE = {0: "Em digitação", 1: "Em digitação", 2: "Rejeitada", 3: "Cancelada", 4: "Autorizada"}
+EM_DIGITACAO = "Em digitação"
+SITUACOES_FISCAIS = ["Em digitação", "Rejeitada", "Autorizada", "Cancelada", "Denegada", "Inutilizada"]
+
+_SQL_FISCAL_BASE = """
+FROM {tab} N
+JOIN TMOV M ON M.IDMOV = N.IDMOV AND M.CODEMPRESA = N.CODEMPRESA
+LEFT JOIN TTIPOMOV T ON T.CODTIPOMOV = M.CODTMV AND T.CODEMPRESA = M.CODEMPRESA
+LEFT JOIN FCFO C ON C.CODCFO = M.CODCFO AND C.CODEMPRESA = M.CODEMPRESA
+WHERE N.CODEMPRESA = ? AND M.DATAEMISSAO BETWEEN ? AND ?
+"""
+_COLS_MOV = ("M.IDMOV, M.STATUS AS STATUS_MOV, M.SERIE, M.NUMEROMOV AS DOCUMENTO, M.DATAEMISSAO AS EMISSAO, M.CODTMV, T.NOME AS TIPO_MOV, "
+             "M.CODCFO, C.NOME AS CLIENTE, C.CGCCFO AS CPF_CNPJ, M.CODFILIAL AS FILIAL, M.VALORLIQUIDO AS VALOR")
+_SQL_NFE = ("SELECT " + _COLS_MOV + ", M.MODELODOC AS MODELO, M.NUMEROMOV AS NUMERO, N.STATUSNFE AS ST, N.CSTAT, "
+            "N.XMOTIVO AS MOTIVO, N.CHAVEACESSO AS CHAVE, N.NPROT AS PROTOCOLO, N.DATAAUTORIZACAO AS AUTORIZACAO, "
+            "N.DATACANCEL AS CANCELAMENTO, N.JUSTIFICATIVACANCEL AS JUSTIFICATIVA " + _SQL_FISCAL_BASE.format(tab="TMOVNFE"))
+_SQL_NFSE = ("SELECT " + _COLS_MOV + ", N.NUMERONFSE AS NUMERO, N.STATUSNFSE AS ST, N.MOTIVO, N.CHAVEACESSONFSE AS CHAVE, "
+             "N.PROTOCOLO, N.CODIGOVERIFICACAO AS COD_VERIFICACAO, N.DATAAUTORIZACAO AS AUTORIZACAO, "
+             "N.DATACANCEL AS CANCELAMENTO, N.JUSTIFICATIVACANCEL AS JUSTIFICATIVA " + _SQL_FISCAL_BASE.format(tab="TMOVNFSE"))
+# bancos com a TMOVNFSE mais antiga (sem os campos da NFS-e nacional)
+_SQL_NFSE_SIMPLES = ("SELECT " + _COLS_MOV + ", N.NUMERONFSE AS NUMERO, N.STATUSNFSE AS ST, N.MOTIVO, N.PROTOCOLO, "
+                     "N.DATAAUTORIZACAO AS AUTORIZACAO, N.DATACANCEL AS CANCELAMENTO, N.JUSTIFICATIVACANCEL AS JUSTIFICATIVA "
+                     + _SQL_FISCAL_BASE.format(tab="TMOVNFSE"))
+
+# códigos de situação de cada tabela, para o filtro "Situação" ir no SQL
+_COD_SIT = {
+    "nfe": {"Autorizada": [1], "Cancelada": [2], "Denegada": [3], "Rejeitada": [5]},
+    "nfse": {"Autorizada": [4], "Cancelada": [3], "Rejeitada": [2]},
+}
+
+
+def _where_fiscal(a, cfg, origem, coluna_num):
+    where, params = "", []
+    if origem == "nfe":
+        modelos = [m for m in _lista(a.get("modelo")) if m in ("55", "65")]
+        if len(modelos) == 1:            # modelo vazio em bancos antigos: vem da chave (posições 21-22)
+            where += " AND (M.MODELODOC = ? OR (M.MODELODOC IS NULL AND N.CHAVEACESSO LIKE ?))"
+            params += [modelos[0], "_" * 20 + modelos[0] + "%"]
+    sits = [s for s in _lista(a.get("situacao")) if s in SITUACOES_FISCAIS]
+    if sits:
+        codigos = [c for s in sits for c in _COD_SIT[origem].get(s, [])]
+        conhecidos = [c for lst in _COD_SIT[origem].values() for c in lst]
+        partes = []
+        if codigos:
+            partes.append(f"N.{'STATUSNFE' if origem == 'nfe' else 'STATUSNFSE'} IN ({','.join('?' * len(codigos))})")
+            params += codigos
+        if EM_DIGITACAO in sits:        # em digitação = qualquer código fora dos conhecidos (0, vazio, aguardando)
+            col = "N.STATUSNFE" if origem == "nfe" else "N.STATUSNFSE"
+            partes.append(f"({col} IS NULL OR {col} NOT IN ({','.join('?' * len(conhecidos))}))")
+            params += conhecidos
+        if not partes:
+            return None, None               # nenhuma situação escolhida existe neste tipo de nota
+        where += " AND (" + " OR ".join(partes) + ")"
+    if a.get("cliente"):
+        txt = a["cliente"].strip()
+        where += " AND (M.CODCFO = ? OR UPPER(C.NOME) LIKE ? OR C.CGCCFO = ?)"
+        params += [txt, f"%{txt.upper()}%", txt]
+    if a.get("busca"):                       # número da nota ou parte da chave de acesso
+        txt = "".join(ch for ch in a["busca"] if ch.isalnum())[:50]
+        if len(txt) >= 15:                   # chave de acesso (inteira ou um bom pedaço dela)
+            chave = "N.CHAVEACESSO" if origem == "nfe" else "N.CHAVEACESSONFSE"
+            where += f" AND {chave} LIKE ?"
+            params.append(f"%{txt}%")
+        elif txt:                            # número da nota ou do movimento (com ou sem os zeros à esquerda)
+            where += f" AND ({coluna_num} = ? OR {coluna_num} LIKE ? OR M.NUMEROMOV LIKE ?)"
+            params += [txt, f"%0{txt.lstrip('0')}", f"%0{txt.lstrip('0')}"]
+    if _filial(a) is not None:
+        where += " AND M.CODFILIAL = ?"
+        params.append(_filial(a))
+    w, p = filtro_tipos(a.get("_tipos_perm"))
+    return where + w, params + p
+
+
+def _inutilizadas(banco, cfg, a, ini, fim, modelos, teto):
+    """Faixas de numeração inutilizadas (TNFEINUTILIZACAO): uma linha por faixa, sem cliente nem valor."""
+    sql = ("SELECT IDINUTILIZACAO, MODELODOC AS MODELO, SERIE, NUMEROINICIAL, NUMEROFINAL, CODFILIAL AS FILIAL, "
+           "DATALANCAMENTO AS EMISSAO, DATAAUTORIZACAO AS AUTORIZACAO, NPROT AS PROTOCOLO, STATUSINUTILIZACAO AS ST, "
+           "JUSTIFICATIVA FROM TNFEINUTILIZACAO WHERE DATALANCAMENTO BETWEEN ? AND ?")
+    params = [ini, fim]
+    so = [m for m in modelos if m in ("55", "65")]
+    if len(so) == 1:
+        sql += " AND MODELODOC = ?"
+        params.append(so[0])
+    if _filial(a) is not None:
+        sql += " AND CODFILIAL = ?"
+        params.append(_filial(a))
+    sits = [x for x in _lista(a.get("situacao")) if x in SITUACOES_FISCAIS]
+    if sits and "Inutilizada" not in sits and EM_DIGITACAO not in sits:
+        return None
+    try:
+        df = _df(banco, sql, params, teto)
+    except ErroBanco:
+        return None                          # banco sem a tabela de inutilização
+    if df.empty:
+        return None
+    df["SITUACAO"] = ["Inutilizada" if s == 1 else EM_DIGITACAO for s in pd.to_numeric(df["ST"], errors="coerce").fillna(0)]
+    if sits:
+        df = df[df["SITUACAO"].isin(sits)]
+    if a.get("busca"):                       # número dentro da faixa
+        try:
+            n = int("".join(ch for ch in a["busca"] if ch.isdigit())[:12] or "x")
+            df = df[(pd.to_numeric(df["NUMEROINICIAL"]) <= n) & (pd.to_numeric(df["NUMEROFINAL"]) >= n)]
+        except ValueError:
+            return None
+    df["NUMERO"] = [str(i) if i == f else f"{i} a {f}" for i, f in zip(df["NUMEROINICIAL"], df["NUMEROFINAL"])]
+    df["MODELO"] = df["MODELO"].fillna("55").astype(str).str.strip()
+    df["IDMOV"] = None
+    df["VALOR"] = 0.0
+    df["CLIENTE"] = "(numeração inutilizada)"
+    df["MOTIVO"] = df["JUSTIFICATIVA"]
+    df["JUSTIFICATIVA"] = None
+    df["STATUS_MOV"] = "C"                   # inutilização em digitação não conta como pendência
+    return df.drop(columns=["IDINUTILIZACAO", "NUMEROINICIAL", "NUMEROFINAL", "ST"])
+
+
+def _txt_fiscal(v):
+    s = str(v).strip() if v is not None and not (isinstance(v, float) and pd.isna(v)) else ""
+    return s or None
+
+
+def _limpar_motivo(v):
+    if not isinstance(v, str):
+        return v
+    t = " ".join(v.split())
+    return t[:200] + ("…" if len(t) > 200 else "")
+
+
+def fiscal(banco, cfg, a, limite):
+    hoje = HOJE()
+    ini = _data(a.get("ini"), hoje - dt.timedelta(days=PERIODO_PADRAO_DIAS - 1))
+    fim = _data(a.get("fim"), hoje)
+    modelos = set(_lista(a.get("modelo"))) & set(MODELOS_FISCAIS)
+    teto = max(limite, 20000)
+    partes, avisos, mais = [], [], False
+    base = [cfg["empresa"], ini, fim]
+
+    if not modelos or modelos & {"55", "65"}:
+        where, params = _where_fiscal(a, cfg, "nfe", "M.NUMEROMOV")
+        if where is not None:
+            try:
+                df = _df(banco, _SQL_NFE + where, base + params, teto)
+                mais = mais or df.attrs["mais"]
+                chave_mod = df["CHAVE"].astype(str).str.slice(20, 22)
+                df["MODELO"] = df["MODELO"].where(df["MODELO"].notna() & (df["MODELO"].astype(str).str.strip() != ""), chave_mod)
+                df["MODELO"] = df["MODELO"].astype(str).str.strip()
+                if modelos and not (modelos >= {"55", "65"}):
+                    df = df[df["MODELO"].isin(modelos)]
+                df["SITUACAO"] = [_ST_NFE.get(int(s), f"Status {s}") if pd.notna(s) else EM_DIGITACAO for s in df["ST"]]
+                partes.append(df)
+            except ErroBanco as e:
+                avisos.append(f"NF-e/NFC-e: {e}")
+    if not modelos or "NFSE" in modelos:
+        where, params = _where_fiscal(a, cfg, "nfse", "N.NUMERONFSE")
+        if where is not None:
+            df = None
+            for sql in (_SQL_NFSE, _SQL_NFSE_SIMPLES):
+                try:
+                    df = _df(banco, sql + where.replace("N.CHAVEACESSONFSE", "N.CHAVEACESSONFSE" if sql is _SQL_NFSE else "N.PROTOCOLO"),
+                             base + params, teto)
+                    break
+                except ErroBanco as e:
+                    erro = e
+            if df is None:
+                if "TMOVNFSE" not in str(erro).upper():        # banco sem NFS-e: segue só com as NF-e
+                    avisos.append(f"NFS-e: {erro}")
+            else:
+                mais = mais or df.attrs["mais"]
+                df["MODELO"] = "NFSE"
+                df["SITUACAO"] = [_ST_NFSE.get(int(s), f"Status {s}") if pd.notna(s) else EM_DIGITACAO for s in df["ST"]]
+                partes.append(df)
+    if (not modelos or modelos & {"55", "65"}) and not a.get("cliente") and not a.get("_tipos_perm"):
+        df = _inutilizadas(banco, cfg, a, ini, fim, modelos, teto)
+        if df is not None:
+            partes.append(df)
+
+    cols = ["IDMOV", "MODELO", "SERIE", "NUMERO", "DOCUMENTO", "EMISSAO", "SITUACAO", "CODCFO", "CLIENTE", "CPF_CNPJ", "VALOR",
+            "CHAVE", "PROTOCOLO", "AUTORIZACAO", "CSTAT", "MOTIVO", "COD_VERIFICACAO", "CANCELAMENTO", "JUSTIFICATIVA",
+            "CODTMV", "TIPO_MOV", "FILIAL", "STATUS_MOV"]
+    df = pd.concat([p for p in partes if not p.empty], ignore_index=True) if any(not p.empty for p in partes) else pd.DataFrame(columns=cols)
+    for c in cols:
+        if c not in df.columns:
+            df[c] = None
+    _num(df, "VALOR")
+    df["MOTIVO"] = df["MOTIVO"].map(_limpar_motivo)
+    df["JUSTIFICATIVA"] = df["JUSTIFICATIVA"].map(_limpar_motivo)
+    for c in ("SERIE", "NUMERO", "CSTAT", "CHAVE", "PROTOCOLO", "COD_VERIFICACAO", "DOCUMENTO"):
+        df[c] = df[c].map(_txt_fiscal)
+    df["CSTAT"] = df["CSTAT"].where(df["CSTAT"] != "0", None)
+    df["NUMERO"] = df["NUMERO"].fillna(df["DOCUMENTO"])
+    df["MODELO"] = df["MODELO"].map(lambda m: MODELOS_FISCAIS.get(m, m or "NF-e"))
+    df["CLIENTE"] = df["CLIENTE"].fillna(df["CODCFO"]).fillna("(consumidor não identificado)")
+    df = df.sort_values(["EMISSAO", "NUMERO"], ascending=False, na_position="last", kind="stable")
+
+    aut = df["SITUACAO"] == "Autorizada"
+    canc = df["SITUACAO"] == "Cancelada"
+    # pendência: rejeitada, ou em digitação com o movimento ainda ativo (movimento cancelado no Puma não é pendência)
+    pend = (df["SITUACAO"] == "Rejeitada") | ((df["SITUACAO"] == EM_DIGITACAO) & (df["STATUS_MOV"].astype(str).str.strip() != "C"))
+    kpis = {
+        "qtd": int(len(df)),
+        "autorizadas": int(aut.sum()), "valor_autorizado": float(df.loc[aut, "VALOR"].sum()),
+        "canceladas": int(canc.sum()), "valor_cancelado": float(df.loc[canc, "VALOR"].sum()),
+        "pendencias": int(pend.sum()),
+        "rejeitadas": int((df["SITUACAO"] == "Rejeitada").sum()), "denegadas": int((df["SITUACAO"] == "Denegada").sum()),
+        "digitacao": int((pend & (df["SITUACAO"] == EM_DIGITACAO)).sum()), "inutilizadas": int((df["SITUACAO"] == "Inutilizada").sum()),
+    }
+    so_aut = df[aut]
+    por_mes = [{"nome": rot, "pontos": _por_mes(so_aut[so_aut["MODELO"] == rot], "EMISSAO", "VALOR", ini, fim)}
+               for rot in MODELOS_FISCAIS.values() if (so_aut["MODELO"] == rot).any()]
+    if not por_mes:
+        por_mes = [{"nome": "Autorizadas", "pontos": _por_mes(so_aut, "EMISSAO", "VALOR", ini, fim)}]
+    sit = df["SITUACAO"].value_counts()
+    por_situacao = [{"rotulo": s, "valor": float(sit.get(s, 0))} for s in SITUACOES_FISCAIS if sit.get(s, 0)]
+    por_situacao += [{"rotulo": s, "valor": float(v)} for s, v in sit.items() if s not in SITUACOES_FISCAIS]
+    por_modelo = [{"rotulo": rot, "valor": float(so_aut.loc[so_aut["MODELO"] == rot, "VALOR"].sum()),
+                   "qtd": int((df["MODELO"] == rot).sum())} for rot in MODELOS_FISCAIS.values() if (df["MODELO"] == rot).any()]
+    tabela = df[cols]
+    pendencias = df[pend][["IDMOV", "MODELO", "SERIE", "NUMERO", "EMISSAO", "SITUACAO", "CLIENTE", "VALOR", "CSTAT", "MOTIVO"]]
+    return {
+        "periodo": [ini.isoformat(), fim.isoformat()],
+        "kpis": kpis,
+        "por_mes": por_mes,
+        "por_situacao": por_situacao,
+        "por_modelo": por_modelo,
+        "top_clientes": _agrupar(so_aut, "CLIENTE", "VALOR", 10, outros=False),
+        "pendencias": _registros(pendencias.head(500)),
+        "tabela": _registros(tabela.head(limite)),
+        "truncado": len(tabela) > limite or mais,
+        "avisos": avisos,
+    }

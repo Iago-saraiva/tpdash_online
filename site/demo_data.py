@@ -298,8 +298,73 @@ def criar(caminho):
     con.executemany("INSERT INTO TMOV (CODEMPRESA, IDMOV, NUMEROMOV, CODTMV, DATAEMISSAO, STATUS, CODCFO, CODVEN1, CODVEN2, CODFILIAL,"
                     " VALORLIQUIDO, VALORBRUTO, CODCCUSTO, CODDEPARTAMENTO, CODMAQUINA, KM) VALUES (" + ",".join("?" * 16) + ")", fm)
     con.executemany("INSERT INTO TMOVITENS VALUES (?,?,?,?,?,?,?,?,?)", fi)
+    _notas_fiscais(con, rnd, E)
     con.commit()
     con.close()
+
+
+def _notas_fiscais(con, rnd, E):
+    """Notas emitidas: vendas (3.1.01) viram NF-e ou NFC-e e serviços (3.2.01) viram NFS-e."""
+    con.executescript("""
+    ALTER TABLE TMOV ADD COLUMN SERIE TEXT;
+    ALTER TABLE TMOV ADD COLUMN MODELODOC TEXT;
+    CREATE TABLE TMOVNFE (IDMOV INTEGER, CODEMPRESA INTEGER, CHAVEACESSO TEXT, CSTAT TEXT, XMOTIVO TEXT, DATAAUTORIZACAO TEXT,
+      NPROT TEXT, STATUSNFE INTEGER, JUSTIFICATIVACANCEL TEXT, NPROTCANCEL TEXT, DATACANCEL TEXT);
+    CREATE TABLE TMOVNFSE (IDMOV INTEGER, CODEMPRESA INTEGER, DATAAUTORIZACAO TEXT, PROTOCOLO TEXT, STATUSNFSE INTEGER,
+      JUSTIFICATIVACANCEL TEXT, DATACANCEL TEXT, MOTIVO TEXT, NUMERONFSE TEXT, CODIGOVERIFICACAO TEXT, CHAVEACESSODPS TEXT,
+      CHAVEACESSONFSE TEXT);
+    """)
+    rejeicoes = [("539", "Rejeicao: Duplicidade de NF-e, com diferenca na Chave de Acesso"), ("232", "Rejeicao: IE do destinatario nao informada"),
+                 ("882", "Rejeicao: GTIN (cEAN) com prefixo invalido [nItem: 3]"), ("228", "Rejeicao: Data de Emissao muito atrasada")]
+    nfe, nfse, upd = [], [], []
+    num = {"55": 0, "65": 0, "NFSE": 0}
+    movs = con.execute("SELECT IDMOV, CODTMV, DATAEMISSAO, STATUS FROM TMOV WHERE CODTMV IN ('3.1.01', '3.2.01') ORDER BY IDMOV").fetchall()
+    for idmov, tmv, emissao, status in movs:
+        hora = f"{emissao} {rnd.randint(8, 17):02d}:{rnd.randint(0, 59):02d}:{rnd.randint(0, 59):02d}"
+        if tmv == "3.1.01":
+            mod = "55" if rnd.random() < .6 else "65"
+            num[mod] += 1
+            serie = "1" if mod == "55" else "2"
+            chave = "31" + emissao[2:4] + emissao[5:7] + "12345678000190" + mod + serie.zfill(3) + f"{num[mod]:09d}" + "1" + f"{rnd.randint(0, 99999999):08d}" + str(rnd.randint(0, 9))
+            if status == "C":
+                st, cstat, mot = 2, "135", "Evento registrado e vinculado a NF-e"
+            else:
+                st = rnd.choices([1, 0, 5, 3], [93, 3, 3, 1])[0]
+                cstat, mot = {1: ("100", "Autorizado o uso da NF-e"), 0: ("217", "Rejeicao: NF-e nao consta na base de dados da SEFAZ"),
+                              3: ("302", "Uso Denegado : Irregularidade fiscal do destinatario")}.get(st, rnd.choice(rejeicoes))
+            prot = f"1312{rnd.randint(10**10, 10**11 - 1)}" if st in (1, 2) else None
+            canc = (hora, "CANCELAMENTO POR ERRO NA DIGITACAO DOS VALORES") if st == 2 else (None, None)
+            nfe.append((idmov, E, chave, cstat, mot, hora if prot else None, prot, st, canc[1], prot and st == 2 and f"1312{rnd.randint(10**10, 10**11 - 1)}", canc[0]))
+            upd.append((serie, mod, idmov))
+        else:
+            num["NFSE"] += 1
+            if status == "C":
+                st, mot = 3, ""
+            else:
+                st = rnd.choices([4, 0, 2], [94, 3, 3])[0]
+                mot = "Erro Interno: 12002 - TimeOut na comunicacao com o webservice da prefeitura" if st == 2 else ""
+            chave = "3104007" + "2" + "12345678000190" + "000" + f"{num['NFSE']:013d}" + f"{rnd.randint(0, 10**12 - 1):012d}"
+            ok = st in (3, 4)
+            nfse.append((idmov, E, hora if ok else None, None, st, "SERVICO NAO PRESTADO" if st == 3 else None, hora if st == 3 else None, mot,
+                         str(num["NFSE"]) if ok else None, chave if ok else None, None, chave if ok else None))
+            upd.append(("1", None, idmov))
+    con.execute("CREATE TABLE TNFEINUTILIZACAO (IDINUTILIZACAO INTEGER, SERIE TEXT, NUMEROINICIAL INTEGER, NUMEROFINAL INTEGER, "
+                "JUSTIFICATIVA TEXT, CODFILIAL INTEGER, DATAAUTORIZACAO TEXT, NPROT TEXT, DATALANCAMENTO TEXT, NUMEROLOTE TEXT, "
+                "STATUSINUTILIZACAO INTEGER, MODELODOC TEXT)")
+    hoje = dt.date.today()
+    inut = []
+    for i in range(1, 9):
+        dia = hoje - dt.timedelta(days=rnd.randint(3, 320))
+        mod = rnd.choice(["55", "55", "65"])
+        n0 = rnd.randint(100, 400)
+        n1 = n0 + rnd.choice([0, 0, 0, 2])
+        st = 0 if i == 8 else 1
+        inut.append((i, "1" if mod == "55" else "2", n0, n1, "NUMERACAO PULADA POR FALHA NA EMISSAO", 1, f"{dia} 10:15:00" if st else None,
+                     f"1312{rnd.randint(10**10, 10**11 - 1)}" if st else None, dia.isoformat(), None, st, mod))
+    con.executemany("INSERT INTO TNFEINUTILIZACAO VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", inut)
+    con.executemany("INSERT INTO TMOVNFE VALUES (?,?,?,?,?,?,?,?,?,?,?)", nfe)
+    con.executemany("INSERT INTO TMOVNFSE VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", nfse)
+    con.executemany("UPDATE TMOV SET SERIE = ?, MODELODOC = ? WHERE IDMOV = ?", upd)
 
 
 if __name__ == "__main__":

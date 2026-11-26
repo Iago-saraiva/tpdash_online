@@ -225,16 +225,16 @@ export default function Admin() {
   const tabAcessos: DadosTabela | null = dados && { colunas: ["quando", "usuario", "acao", "detalhe"], linhas: dados.acessos.map((a) => [a.quando, a.usuario, a.acao, a.detalhe]) };
 
   const sg = status?.seguranca || {};
+  // sem HTTPS não mostra aviso (pedido da Tecnoplan): só a informação do certificado quando o HTTPS está ativo
   const textoSeg = sg.https && sg.site ? "Conexão criptografada (HTTPS) ativa."
-    : sg.https ? `Conexão criptografada (HTTPS) ativa. Certificado SHA-256: ${sg.certificado_sha256 || "-"}. Celulares: abra /certificado.cer para instalar.` + (sg.ip_restrito ? " Acesso limitado aos IPs de [servidor] permitir." : "")
-    : "Conexão SEM criptografia (HTTP): senhas e dados passam abertos pela rede. " + (sg.site ? "Abra o site pelo endereço https://." : "Ative https = sim no config.ini e rode proteger_instalacao.bat (veja o LEIA-ME).");
+    : `Conexão criptografada (HTTPS) ativa. Certificado SHA-256: ${sg.certificado_sha256 || "-"}. Celulares: abra /certificado.cer para instalar.` + (sg.ip_restrito ? " Acesso limitado aos IPs de [servidor] permitir." : "");
   const radio = (nome: keyof Form, valor: string, rot: string) => (
     <label className="check"><input type="radio" name={nome} value={valor} checked={f[nome] === valor} onChange={() => mudar({ [nome]: valor } as Partial<Form>)} />{" " + rot}</label>
   );
 
   return <>
     <div className="aviso atencao" style={{ display: "flex", gap: 8 }}><strong>Banco:</strong><span>{status ? status.banco : erroStatus || "verificando…"}</span></div>
-    {status && <div className={"aviso " + (sg.https ? "atencao" : "erro")} style={{ marginTop: 8 }}>{textoSeg}</div>}
+    {status && sg.https && <div className="aviso atencao" style={{ marginTop: 8 }}>{textoSeg}</div>}
     {status && sg.enderecos && sg.enderecos.length > 0 && (
       <div className="aviso" style={{ marginTop: 8 }}>
         {`Endereços deste servidor: ${sg.enderecos.join("  |  ")}. ` +

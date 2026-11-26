@@ -1062,3 +1062,12 @@ input:focus, select:focus, textarea:focus, .campo:focus { outline: none; border-
 @media (max-width: 760px) { .filtros-linha > label:has(> .campo-busca > input[style]) { flex: 1 1 100%; } .filtros .campo-busca input[style] { width: 100% !important; } }
 .filtros .periodo-datas input { min-width: 0; width: 100%; }
 @media (max-width: 760px) { .filtros .filtro-periodo { flex: 1 1 100% !important; } }
+
+/* tela Fiscal: situação da nota, chave de acesso na gaveta */
+.aviso.ok { background: color-mix(in srgb, var(--bom) 14%, transparent); color: var(--bom); }
+.aviso.neutro { background: var(--superficie-2); color: var(--texto-2); }
+.nota-chave { display: flex; flex-direction: column; gap: 6px; margin: 14px 0; padding: 12px 14px; border: 1px solid var(--borda); border-radius: 10px; }
+.nota-chave > span { font-size: 12px; color: var(--texto-2); }
+.nota-chave code { font: 600 13.5px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; letter-spacing: .02em; overflow-wrap: anywhere; }
+.nota-chave .btn { align-self: flex-start; }
+.pendencias-fiscais { border-color: color-mix(in srgb, var(--critico) 40%, var(--borda)); }

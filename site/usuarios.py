@@ -19,6 +19,7 @@ MODULOS = {
     "movimentacoes": "Movimentações",
     "estoque": "Estoque",
     "financeiro": "Financeiro",
+    "fiscal": "Fiscal",
     "cadastros": "Cadastros",
     "frotas": "Frotas",
     "relatorios": "Relatórios",

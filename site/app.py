@@ -565,6 +565,7 @@ PAGINAS = {
     "movimentacoes": ("/movimentacoes", "Movimentações"),
     "estoque": ("/estoque", "Estoque"),
     "financeiro": ("/financeiro", "Financeiro"),
+    "fiscal": ("/fiscal", "Fiscal"),
     "cadastros": ("/cadastros", "Cadastros"),
     "frotas": ("/frotas", "Frotas"),
     "relatorios": ("/relatorios", "Relatórios"),
@@ -575,7 +576,7 @@ PAGINAS = {
 # ------------------------------------------------------------------ telas em React (site/frontend -> static/app)
 # As telas desta lista já foram migradas para React; as outras continuam nos templates antigos.
 # TPDASH_REACT=0 volta tudo para as telas antigas (sem precisar de outro build).
-TELAS_REACT = {"inicio", "movimentos", "movimentacoes", "financeiro", "estoque", "cadastros", "frotas", "relatorios", "sql", "admin"}
+TELAS_REACT = {"inicio", "movimentos", "movimentacoes", "financeiro", "fiscal", "estoque", "cadastros", "frotas", "relatorios", "sql", "admin"}
 
 
 def _arquivo_react():
@@ -705,12 +706,14 @@ def _sub_filtros():
            "cliente": "Cliente", "status": "Status", "local": "Local", "grupo": "Grupo", "busca": "Busca",
            "tipo": "Tipo", "base": "Data base", "uf": "UF", "alerta": "Alerta", "tipodoc": "Tipo de documento",
            "filial": "Filial", "situacao": "Situação",
-           "ccusto": "Centro de custo", "depto": "Departamento", "maquina": "Máquina"}
+           "ccusto": "Centro de custo", "depto": "Departamento", "maquina": "Máquina", "modelo": "Modelo"}
     for k, nome in rot.items():
         v = a.get(k)
         if v:
             if k in ("ini", "fim") and len(v) == 10:
                 v = f"{v[8:10]}/{v[5:7]}/{v[:4]}"
+            if k == "modelo":
+                v = ", ".join(servicos.MODELOS_FISCAIS.get(m, m) for m in v.split(","))
             partes.append(f"{nome}: {v}")
     if a.get("cancelados") == "so":
         partes.append("Apenas cancelados")
@@ -865,6 +868,13 @@ def api_financeiro():
     d = servicos.financeiro(banco(), C(), _args(), CFG["limite_linhas"])
     tit = {"R": "Contas a receber", "P": "Contas a pagar"}.get(request.args.get("tipo", "R"), "Contas a pagar e receber")
     return _resposta("financeiro", tit, d, _sub_filtros())
+
+
+@app.route("/api/fiscal")
+@exige("fiscal")
+def api_fiscal():
+    d = servicos.fiscal(banco(), C(), _args(), CFG["limite_linhas"])
+    return _resposta("fiscal", "Notas fiscais emitidas", d, _sub_filtros())
 
 
 @app.route("/api/clientes")

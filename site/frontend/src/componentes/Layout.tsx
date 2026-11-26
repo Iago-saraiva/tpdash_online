@@ -12,6 +12,7 @@ const ICONES: Record<string, string> = {
   movimentacoes: "M7 20V4M3 8l4-4 4 4M17 4v16M13 16l4 4 4-4",
   estoque: "M3 7l9-4 9 4-9 4-9-4zm0 0v10l9 4 9-4V7M12 11v10",
   financeiro: "M3 6h18v12H3zM3 10h18M7 15h3",
+  fiscal: "M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6M9 16h3",
   cadastros: "M16 11a4 4 0 1 0-8 0 4 4 0 0 0 8 0zM4 21c1-4 4-6 8-6s7 2 8 6",
   frotas: "M3 6h11v10H3zM14 10h4l3 3v3h-7M7 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM17 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4z",
   relatorios: "M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h7",
@@ -19,8 +20,8 @@ const ICONES: Record<string, string> = {
   admin: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 15H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 3.1V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 21 10h.1a2 2 0 1 1 0 4z",
 };
 // barra inferior no celular (estilo app): até 4 módulos + Menu
-const CURTOS: Record<string, string> = { inicio: "Início", movimentos: "Movim.", financeiro: "Financ.", estoque: "Estoque", relatorios: "Relatórios", cadastros: "Cadastros" };
-const COM_PERIODO = ["inicio", "movimentos", "financeiro"];
+const CURTOS: Record<string, string> = { inicio: "Início", movimentos: "Movim.", financeiro: "Financ.", fiscal: "Fiscal", estoque: "Estoque", relatorios: "Relatórios", cadastros: "Cadastros" };
+const COM_PERIODO = ["inicio", "movimentos", "financeiro", "fiscal"];
 
 function Icone({ d }: { d: string }) {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>;
