@@ -1,12 +1,14 @@
 """Consultas do painel. O SQL é escrito de forma portável (Firebird e SQLite de demonstração):
 sem FIRST/ROWS (o limite é aplicado no fetch) e agregações por mês feitas no pandas."""
 import datetime as dt
+import logging
 
 import pandas as pd
 
 from db import ErroBanco
 
 HOJE = dt.date.today
+log = logging.getLogger(__name__)
 
 
 def _df(banco, sql, params=(), limite=None):
@@ -234,12 +236,28 @@ def movimentos(banco, cfg, a, limite):
 
 SQL_ITENS = """
 SELECT I.IDMOV, I.NSEQ AS SEQ, P.NUMNOFABRIC AS COD_FABRICANTE, P.NOMEFANTASIA AS MATERIAL, I.CODUND AS UND,
-       I.QUANTIDADE AS QTD, I.PRECOUNITARIO AS VLR_UNIT, I.VALORTOTALITEM AS TOTAL
+       I.CODNAT AS CFOP, I.CST, I.CST_PISCOFINS,
+       I.QUANTIDADE AS QTD, I.PRECOUNITARIO AS VLR_UNIT, I.VALORTOTALITEM AS TOTAL,
+       I.CODREGRATRB, RG.DESCRICAO AS REGRA_DESC, I.CODCLASSTRIB, CT.DESCRICAO AS CLASSTRIB_DESC
 FROM TMOVITENS I
 LEFT JOIN TPRODUTO P ON P.CODPRD = I.CODPRD AND P.CODEMPRESA = I.CODEMPRESA
+LEFT JOIN TREGRATRB RG ON RG.CODREGRATRB = I.CODREGRATRB AND RG.CODEMPRESA = I.CODEMPRESA
+LEFT JOIN TCLASSTRIB CT ON CT.CODCLASSTRIB = I.CODCLASSTRIB AND CT.CODEMPRESA = I.CODEMPRESA
 WHERE I.CODEMPRESA = ? AND I.IDMOV = ?
 ORDER BY I.NSEQ
 """
+
+
+def _regra_classtrib(df):
+    """CODREGRATRB + descrição viram REGRA_TRIBUTARIA; CODCLASSTRIB + descrição viram CCLASSTRIB."""
+    def junta(a, b):
+        a, b = str(a or "").strip(), str(b or "").strip()
+        return f"{a} - {b}" if a and b else a or b
+    for novo, cod, desc in (("REGRA_TRIBUTARIA", "CODREGRATRB", "REGRA_DESC"), ("CCLASSTRIB", "CODCLASSTRIB", "CLASSTRIB_DESC")):
+        if cod in df.columns:
+            df[novo] = [junta(a, b) for a, b in zip(df[cod], df[desc])]
+            df.drop(columns=[cod, desc], inplace=True)
+    return df
 
 
 def itens_movimento(banco, cfg, idmov, perm=None):
@@ -248,11 +266,78 @@ def itens_movimento(banco, cfg, idmov, perm=None):
         return {"cabecalho": {"colunas": [], "linhas": []}, "itens": {"colunas": [], "linhas": []}}
     df = _df(banco, SQL_ITENS, (cfg["empresa"], int(idmov)))
     _num(df, "QTD", "VLR_UNIT", "TOTAL")
+    _regra_classtrib(df)
     st = cfg["status_movimento"]
     if not cab.empty:
         cab["STATUS"] = cab["STATUS"].map(lambda s: st.get(s, s) if s else "")
         _cc_depto(cab)
-    return {"cabecalho": _registros(cab), "itens": _registros(df.drop(columns=["IDMOV"]))}
+    r = {"cabecalho": _registros(cab), "itens": _registros(df.drop(columns=["IDMOV"]))}
+    try:
+        totais = {(int(idmov), int(x.SEQ)): x.TOTAL for x in df.itertuples(index=False)}
+        trb = tributos_movimentos(banco, cfg, [int(idmov)], totais).get(int(idmov), {})
+        r["tributos_item"] = {str(k): v for k, v in trb.get("itens", {}).items()}
+        r["tributos_nota"] = trb.get("nota", [])
+        r["retido"] = trb.get("retido", 0.0)
+    except Exception as x:  # noqa: BLE001 - sem tributos o documento continua abrindo
+        log.info("tributos do movimento %s: %s", idmov, str(x)[:200])
+        r["tributos_item"] = None
+    return r
+
+
+SQL_TRIBUTOS = """
+SELECT T.IDMOV, T.NSEQITMMOV AS SEQ, T.CODTRB, R.DESCRICAO, T.BASEDECALCULO AS BASE, T.ALIQUOTA, T.VALOR
+FROM TTRBMOV T
+LEFT JOIN TTRIBUTO R ON R.CODTRB = T.CODTRB AND R.CODEMPRESA = T.CODEMPRESA
+WHERE T.CODEMPRESA = ? AND T.IDMOV IN ({ids})
+ORDER BY T.IDMOV, T.NSEQITMMOV, T.SEQUENCIAL, T.CODTRB
+"""
+
+
+def _retido(cod, desc):
+    return str(cod or "").strip().upper().endswith("RET") or "RETID" in str(desc or "").upper()
+
+
+def tributos_movimentos(banco, cfg, idmovs, totais):
+    """Tributos de cada item (TTRBMOV). `totais`: {(idmov, seq): total do item}.
+    Retenções e tributos com base maior que o item (o Puma grava os da nota inteira no item 1) vão para "nota".
+    Devolve {idmov: {"itens": {seq: [[cod, descrição, base, aliq, valor]]}, "nota": [[cod, descrição, base, aliq, valor, retido]], "retido": x}}."""
+    partes = []
+    ids = sorted({int(i) for i in idmovs})
+    for k in range(0, len(ids), 500):
+        bloco = ids[k:k + 500]
+        partes.append(_df(banco, SQL_TRIBUTOS.format(ids=",".join("?" * len(bloco))), (cfg["empresa"], *bloco)))
+    df = pd.concat(partes) if partes else pd.DataFrame()
+    out = {}
+    if df.empty:
+        return out
+    _num(df, "BASE", "ALIQUOTA", "VALOR")
+    nota = {}
+    for x in df.itertuples(index=False):
+        base, valor, aliq = round(x.BASE, 2), round(x.VALOR, 2), round(x.ALIQUOTA, 4)
+        cod = str(x.CODTRB or "").strip()
+        nome = str(x.DESCRICAO or cod).strip()
+        idmov, seq = int(x.IDMOV), int(x.SEQ)
+        d = out.setdefault(idmov, {"itens": {}, "nota": [], "retido": 0.0})
+        ret = _retido(cod, nome)
+        if ret or base > (totais.get((idmov, seq)) or 0) + 0.01:
+            if not base and not valor:
+                continue
+            n = nota.setdefault((idmov, cod), [cod, nome, 0.0, aliq, 0.0, "Sim" if ret else ""])
+            n[2] += base
+            n[4] += valor
+            if n[3] != aliq:
+                n[3] = None
+            if ret:
+                d["retido"] += valor
+        else:
+            d["itens"].setdefault(seq, []).append([cod, nome, base, aliq, valor])
+    for (idmov, _), n in nota.items():
+        n[2], n[4] = round(n[2], 2), round(n[4], 2)
+        out[idmov]["nota"].append(n)
+    for d in out.values():
+        d["nota"].sort(key=lambda n: (n[5], n[0]))
+        d["retido"] = round(d["retido"], 2)
+    return out
 
 
 def movimentos_com_itens(banco, cfg, a, limite):
@@ -262,18 +347,22 @@ def movimentos_com_itens(banco, cfg, a, limite):
     SELECT M.IDMOV, M.NUMEROMOV AS DOCUMENTO, M.DATAEMISSAO AS EMISSAO, M.CODTMV, T.NOME AS TIPO,
            M.CODCFO, C.NOME AS CLIENTE, V.NOME AS VENDEDOR, M.STATUS, M.VALORLIQUIDO AS VALOR_DOC,
            I.NSEQ AS SEQ, P.NUMNOFABRIC AS COD_FABRICANTE, I.CODPRD AS CODPRD_INT, P.NOMEFANTASIA AS MATERIAL, I.CODUND AS UND,
-           I.QUANTIDADE AS QTD, I.PRECOUNITARIO AS VLR_UNIT, I.VALORTOTALITEM AS TOTAL
+           I.CODNAT AS CFOP, I.CST, I.CST_PISCOFINS, I.QUANTIDADE AS QTD, I.PRECOUNITARIO AS VLR_UNIT, I.VALORTOTALITEM AS TOTAL,
+           I.CODREGRATRB, RG.DESCRICAO AS REGRA_DESC, I.CODCLASSTRIB, CT.DESCRICAO AS CLASSTRIB_DESC
     FROM TMOV M
     LEFT JOIN TTIPOMOV T ON T.CODTIPOMOV = M.CODTMV AND T.CODEMPRESA = M.CODEMPRESA
     LEFT JOIN FCFO C ON C.CODCFO = M.CODCFO AND C.CODEMPRESA = M.CODEMPRESA
     LEFT JOIN TVENDEDOR V ON V.CODVEN = M.CODVEN1 AND V.CODEMPRESA = M.CODEMPRESA
     LEFT JOIN TMOVITENS I ON I.IDMOV = M.IDMOV AND I.CODEMPRESA = M.CODEMPRESA
     LEFT JOIN TPRODUTO P ON P.CODPRD = I.CODPRD AND P.CODEMPRESA = I.CODEMPRESA
+    LEFT JOIN TREGRATRB RG ON RG.CODREGRATRB = I.CODREGRATRB AND RG.CODEMPRESA = I.CODEMPRESA
+    LEFT JOIN TCLASSTRIB CT ON CT.CODCLASSTRIB = I.CODCLASSTRIB AND CT.CODEMPRESA = I.CODEMPRESA
     WHERE M.CODEMPRESA = ? AND M.DATAEMISSAO BETWEEN ? AND ? {where}
     ORDER BY M.DATAEMISSAO, M.NUMEROMOV, I.NSEQ
     """
     df = _df(banco, sql, params, limite)
     _num(df, "VALOR_DOC", "QTD", "VLR_UNIT", "TOTAL")
+    _regra_classtrib(df)
     st = cfg["status_movimento"]
     df["STATUS"] = df["STATUS"].map(lambda s: st.get(s, s) if s else "")
     return ini, fim, df

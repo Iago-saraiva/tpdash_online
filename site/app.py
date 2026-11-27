@@ -994,7 +994,14 @@ def api_relatorio(nome):
         ini, fim, df = servicos.movimentos_com_itens(banco(), C(), a, limite)
         sub = sub or f"Período {ini:%d/%m/%Y} a {fim:%d/%m/%Y}"
         if fmt == "pdf":
-            return _arquivo(nome, "pdf", rel["titulo"], sub, None, None, exportar.pdf_documentos(rel["titulo"], sub, df))
+            trib = {}
+            if not df.empty:
+                try:
+                    tot = {(int(r.IDMOV), int(r.SEQ)): r.TOTAL for r in df.itertuples(index=False) if r.SEQ == r.SEQ and r.SEQ is not None}
+                    trib = servicos.tributos_movimentos(banco(), C(), df["IDMOV"].dropna().unique().tolist(), tot)
+                except Exception as x:  # noqa: BLE001 - o PDF sai sem os tributos
+                    app.logger.info("tributos do relatório de documentos: %s", str(x)[:200])
+            return _arquivo(nome, "pdf", rel["titulo"], sub, None, None, exportar.pdf_documentos(rel["titulo"], sub, df, trib))
         df = df.drop(columns=["IDMOV", "CODPRD_INT"], errors="ignore")
         return _arquivo(nome, "xlsx", rel["titulo"], sub, list(df.columns), df.astype(object).where(df.notna(), None).values.tolist())
     fn = {"titulos": servicos.financeiro, "estoque": servicos.estoque, "produtos": servicos.produtos,

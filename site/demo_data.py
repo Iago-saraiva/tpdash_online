@@ -299,6 +299,7 @@ def criar(caminho):
                     " VALORLIQUIDO, VALORBRUTO, CODCCUSTO, CODDEPARTAMENTO, CODMAQUINA, KM) VALUES (" + ",".join("?" * 16) + ")", fm)
     con.executemany("INSERT INTO TMOVITENS VALUES (?,?,?,?,?,?,?,?,?)", fi)
     _notas_fiscais(con, rnd, E)
+    _tributos(con, rnd, E)
     con.commit()
     con.close()
 
@@ -365,6 +366,50 @@ def _notas_fiscais(con, rnd, E):
     con.executemany("INSERT INTO TMOVNFE VALUES (?,?,?,?,?,?,?,?,?,?,?)", nfe)
     con.executemany("INSERT INTO TMOVNFSE VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", nfse)
     con.executemany("UPDATE TMOV SET SERIE = ?, MODELODOC = ? WHERE IDMOV = ?", upd)
+
+
+def _tributos(con, rnd, E):
+    """Tributos por item (como TTRBMOV do Puma): vendas com ICMS/PIS/COFINS, serviços com ISS e retenções; CBS/IBS em todos."""
+    con.executescript("""
+    CREATE TABLE TTRIBUTO (CODEMPRESA INTEGER, CODTRB TEXT, DESCRICAO TEXT);
+    CREATE TABLE TTRBMOV (CODEMPRESA INTEGER, IDMOV INTEGER, NSEQITMMOV INTEGER, CODTRB TEXT, BASEDECALCULO REAL, ALIQUOTA REAL, VALOR REAL,
+      SEQUENCIAL INTEGER);
+    CREATE TABLE TREGRATRB (CODEMPRESA INTEGER, CODREGRATRB TEXT, DESCRICAO TEXT);
+    CREATE TABLE TCLASSTRIB (CODEMPRESA INTEGER, CODCLASSTRIB TEXT, DESCRICAO TEXT);
+    CREATE INDEX IX_TRB ON TTRBMOV (IDMOV);
+    """)
+    nomes = {"ICMS": "IMPOSTO S/ CIRCULACAO MERCADORIA E SERVICO", "IPI": "IMPOSTO SOBRE PRODUTOS INDUSTRIALIZADOS", "PIS": "PIS", "COFINS": "COFINS", "ISS": "IMPOSTO SOBRE SERVICO", "ISSRET": "ISS RETIDO",
+             "INSSRET": "INSS RETIDO", "IRPJRET": "IRPJ RETIDO", "CBS": "CBS", "IBS_UF": "IBS Estadual", "IBS_MUN": "IBS Municipal"}
+    ordem = {k: n for n, k in enumerate(nomes)}
+    con.executemany("INSERT INTO TREGRATRB VALUES (?,?,?)", [(E, "1", "VENDA TRIBUTADA"), (E, "2", "PRESTACAO DE SERVICO")])
+    con.executemany("INSERT INTO TCLASSTRIB VALUES (?,?,?)", [(E, "000000001", "SITUACOES TRIBUTADAS INTEGRALMENTE PELO IBS E CBS.")])
+    con.executemany("INSERT INTO TTRIBUTO VALUES (?,?,?)", [(E, k, v) for k, v in nomes.items()])
+    linhas, docs = [], {}
+    for idmov, seq, tmv, total in con.execute(
+            "SELECT I.IDMOV, I.NSEQ, M.CODTMV, I.VALORTOTALITEM FROM TMOVITENS I JOIN TMOV M ON M.IDMOV = I.IDMOV "
+            "WHERE M.CODTMV IN ('3.1.01', '3.2.01') ORDER BY I.IDMOV, I.NSEQ"):
+        trb = [("ICMS", 18.0), ("IPI", 0.0), ("PIS", 1.65), ("COFINS", 7.6)] if tmv == "3.1.01" else []
+        for cod, aliq in trb + [("CBS", 0.9), ("IBS_UF", 0.1), ("IBS_MUN", 0.0)]:
+            linhas.append((E, idmov, seq, cod, 0.0 if cod == "IPI" else total, aliq, round(total * aliq / 100, 2), ordem[cod]))
+        if tmv == "3.2.01":
+            docs[idmov] = docs.get(idmov, 0.0) + total
+    for idmov, base in docs.items():
+        ret = [("ISS", 4.0)] + ([("ISSRET", 4.0), ("INSSRET", 11.0), ("IRPJRET", 1.2)] if rnd.random() < .4 else [])
+        linhas += [(E, idmov, 1, cod, base, aliq, round(base * aliq / 100, 2), ordem[cod]) for cod, aliq in ret]
+    con.executemany("INSERT INTO TTRBMOV VALUES (?,?,?,?,?,?,?,?)", linhas)
+    con.executescript("""
+    ALTER TABLE TMOVITENS ADD COLUMN CST TEXT;
+    ALTER TABLE TMOVITENS ADD COLUMN CST_PISCOFINS TEXT;
+    ALTER TABLE TMOVITENS ADD COLUMN CODNAT TEXT;
+    ALTER TABLE TMOVITENS ADD COLUMN CODREGRATRB TEXT;
+    ALTER TABLE TMOVITENS ADD COLUMN CODCLASSTRIB TEXT;
+    UPDATE TMOVITENS SET CST = '000', CST_PISCOFINS = '01', CODNAT = '5.102.01'
+     WHERE IDMOV IN (SELECT IDMOV FROM TMOV WHERE CODTMV = '3.1.01');
+    UPDATE TMOVITENS SET CODREGRATRB = '1', CODCLASSTRIB = '000000001' WHERE IDMOV IN (SELECT IDMOV FROM TMOV WHERE CODTMV = '3.1.01');
+    UPDATE TMOVITENS SET CODREGRATRB = '2', CODCLASSTRIB = '000000001' WHERE IDMOV IN (SELECT IDMOV FROM TMOV WHERE CODTMV = '3.2.01');
+    UPDATE TMOVITENS SET CST = '0', CODNAT = '5.933.01' WHERE IDMOV IN (SELECT IDMOV FROM TMOV WHERE CODTMV = '3.2.01');
+    UPDATE TMOVITENS SET CST = '090', CODNAT = '1.556.01' WHERE CST IS NULL AND IDMOV IN (SELECT IDMOV FROM TMOV WHERE CODTMV LIKE '1.%');
+    """)
 
 
 if __name__ == "__main__":

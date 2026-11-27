@@ -237,7 +237,7 @@ def pdf(titulo, subtitulo, colunas, linhas, totais=None):
     return buf.getvalue()
 
 
-def pdf_documentos(titulo, subtitulo, df):
+def pdf_documentos(titulo, subtitulo, df, tributos=None):
     """Relatório agrupado: DOCUMENTO + cabeçalho, itens embaixo, resumo por material no fim."""
     from reportlab.platypus import KeepTogether, PageBreak, Paragraph, Spacer, Table
     from reportlab.lib.units import mm
@@ -245,7 +245,15 @@ def pdf_documentos(titulo, subtitulo, df):
     buf = io.BytesIO()
     doc, rodape, largura = _doc(buf, titulo, retrato=True)
     e = _estilos()
-    cw = [largura * x for x in (.07, .11, .46, .07, .09, .10, .10)]
+    from reportlab.lib import colors
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.platypus import TableStyle
+
+    cw = [largura * x for x in (.05, .10, .31, .08, .05, .06, .05, .08, .11, .11)]
+    e["trb"] = ParagraphStyle("tb", fontName="Helvetica", fontSize=6.5, leading=7.5, textColor=colors.HexColor("#444444"))
+    e["trbn"] = ParagraphStyle("tbn", parent=e["trb"], alignment=2)
+    e["trbh"] = ParagraphStyle("tbh", parent=e["trb"], fontName="Helvetica-Bold", textColor=colors.HexColor("#333333"))
+    e["trbhn"] = ParagraphStyle("tbhn", parent=e["trbh"], alignment=2)
     docs = OrderedDict()
     for r in df.itertuples(index=False):
         docs.setdefault(r.IDMOV, {"r": r, "itens": []})
@@ -258,24 +266,72 @@ def pdf_documentos(titulo, subtitulo, df):
     resumo = OrderedDict()
     for d in docs.values():
         r = d["r"]
-        dados = [[Paragraph(h, e["cab"]) for h in ("Seq", "Cód. fabricante", "Material", "Und", "Qtd", "Vlr Unit.", "Total")]]
-        for i in d["itens"]:
-            dados.append([Paragraph(escape(_fmt("SEQ", i.SEQ)), e["cel"]), Paragraph(escape(str(i.COD_FABRICANTE or "")), e["cel"]),
-                          Paragraph(escape(str(i.MATERIAL or "")), e["cel"]), Paragraph(escape(str(i.UND or "")), e["cel"]),
+        trb = (tributos or {}).get(r.IDMOV) or {}
+        trb_itens = trb.get("itens", {})
+        dados = [[Paragraph(h, e["cab"]) for h in ("Seq", "Cód. fabricante", "Material", "CFOP", "CST", "CST P/C", "Und")] +
+                 [Paragraph(h, e["cabn"]) for h in ("Qtd", "Vlr Unit.", "Total")]]
+        st = [("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#" + AZUL)), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+              ("TOPPADDING", (0, 0), (-1, -1), 1.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.5),
+              ("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 3)]
+        for n_item, i in enumerate(d["itens"]):
+            ini = len(dados)
+            txt = lambda v: escape(str(v or "").strip())  # noqa: E731
+            dados.append([Paragraph(escape(_fmt("SEQ", i.SEQ)), e["cel"]), Paragraph(txt(i.COD_FABRICANTE), e["cel"]),
+                          Paragraph(txt(i.MATERIAL), e["cel"]), Paragraph(txt(getattr(i, "CFOP", "")), e["cel"]),
+                          Paragraph(txt(getattr(i, "CST", "")), e["cel"]), Paragraph(txt(getattr(i, "CST_PISCOFINS", "")), e["cel"]),
+                          Paragraph(txt(i.UND), e["cel"]),
                           Paragraph(_fmt("QTD", i.QTD), e["num"]), Paragraph(_br(i.VLR_UNIT), e["num"]),
                           Paragraph(_br(i.TOTAL), e["num"])])
+            ti = trb_itens.get(int(i.SEQ), [])
+            reg, cls = str(getattr(i, "REGRA_TRIBUTARIA", "") or ""), str(getattr(i, "CCLASSTRIB", "") or "")
+            if ti or reg or cls:
+                sub = [Paragraph(f"Regra tributária: <b>{escape(reg or '-')}</b> &nbsp;&nbsp;·&nbsp;&nbsp; cClassTrib: <b>{escape(cls or '-')}</b>", e["trb"])]
+                if ti:
+                    lt = [[Paragraph(h, e["trbh"]) for h in ("Tributo", "Descrição")] +
+                          [Paragraph(h, e["trbhn"]) for h in ("Base Cálculo", "% Alíquota", "Valor")]]
+                    for cod, nome, base, aliq, valor in ti:
+                        lt.append([Paragraph(f"<b>{escape(cod)}</b>", e["trb"]), Paragraph(escape(nome), e["trb"]),
+                                   Paragraph(_br(base), e["trbn"]), Paragraph("" if aliq is None else _br(aliq), e["trbn"]),
+                                   Paragraph(_br(valor), e["trbn"])])
+                    tt = Table(lt, colWidths=[largura * x for x in (.10, .40, .13, .10, .13)], hAlign="LEFT")
+                    tt.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.4, colors.HexColor("#BBBBBB")),
+                                            ("LINEBELOW", (0, 0), (-1, 0), 0.4, colors.HexColor("#BBBBBB")),
+                                            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E8EDF3")),
+                                            ("TOPPADDING", (0, 0), (-1, -1), 0.8), ("BOTTOMPADDING", (0, 0), (-1, -1), 0.8),
+                                            ("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 3)]))
+                    sub += [Spacer(1, 1), tt]
+                dados.append(["", sub, "", "", "", "", "", "", "", ""])
+                st += [("SPAN", (1, len(dados) - 1), (-1, len(dados) - 1)),
+                       ("TOPPADDING", (0, len(dados) - 1), (-1, len(dados) - 1), 0),
+                       ("BOTTOMPADDING", (0, len(dados) - 1), (-1, len(dados) - 1), 4)]
+            st.append(("LINEBELOW", (0, len(dados) - 1), (-1, len(dados) - 1), 0.25, colors.HexColor("#CCCCCC")))
+            if n_item % 2:
+                st.append(("BACKGROUND", (0, ini), (-1, len(dados) - 1), colors.HexColor("#F2F6FA")))
             k = getattr(i, "CODPRD_INT", None) or i.COD_FABRICANTE
             if k not in resumo:
                 resumo[k] = [i.MATERIAL, i.UND, 0.0, 0.0, i.COD_FABRICANTE]
             resumo[k][2] += i.QTD or 0
             resumo[k][3] += i.TOTAL or 0
-        t = Table(dados, colWidths=cw)
-        t.setStyle(_estilo_tabela(len(dados)))
+        t = Table(dados, colWidths=cw, repeatRows=1)
+        t.setStyle(TableStyle(st))
         cliente = f"{r.CODCFO or ''} - {r.CLIENTE or ''}".strip(" -")
         status = f" · {r.STATUS}" if r.STATUS else ""
         cab = (f"DOCUMENTO {r.DOCUMENTO}  ·  {_fmt('EMISSAO', r.EMISSAO)}  ·  {r.CODTMV}  ·  {cliente}"
                f"{status}  ·  Valor: R$ {_br(r.VALOR_DOC)}")
-        story.append(KeepTogether([Paragraph(escape(cab), e["grp"]), Spacer(1, 1.5 * mm), t, Spacer(1, 5 * mm)]))
+        bloco = [Paragraph(escape(cab), e["grp"]), Spacer(1, 1.5 * mm), t]
+        nota = trb.get("nota", [])
+        if nota:
+            dt_ = [[Paragraph(h, e["cab"]) for h in ("Tributo da nota", "Base de cálculo", "Alíq. %", "Valor", "Retido")]]
+            for cod, nome, base, aliq, valor, ret in nota:
+                dt_.append([Paragraph(f"<b>{escape(cod)}</b> {escape(str(nome))}", e["cel"]), Paragraph(_br(base), e["num"]),
+                            Paragraph("" if aliq is None else _br(aliq), e["num"]), Paragraph(_br(valor), e["num"]),
+                            Paragraph(escape(ret), e["cel"])])
+            if trb.get("retido"):
+                dt_.append([Paragraph("<b>Total retido na fonte</b>", e["cel"]), "", "", Paragraph(f"<b>{_br(trb['retido'])}</b>", e["num"]), ""])
+            tt = Table(dt_, colWidths=[largura * x for x in (.40, .18, .10, .18, .10)], hAlign="LEFT")
+            tt.setStyle(_estilo_tabela(len(dt_)))
+            bloco += [Spacer(1, 2 * mm), tt]
+        story.append(KeepTogether(bloco + [Spacer(1, 5 * mm)]))
     if resumo:
         story += [PageBreak(), Paragraph("Resumo por material (soma do período)", e["tit"]), Spacer(1, 3 * mm)]
         dados = [[Paragraph(h, e["cab"]) for h in ("Cód. fabricante", "Material", "Und", "Qtd total", "Valor total")]]

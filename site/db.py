@@ -295,7 +295,8 @@ class BancoDemo:
                         and any(con.execute("SELECT 1 FROM sqlite_master WHERE name = 'FLANRATCCUSTO'"))
                         and any(c[1] == "CODCCUSTO" for c in con.execute("PRAGMA table_info(TMOV)"))
                         and any(c[1] == "CODMAQUINA" for c in con.execute("PRAGMA table_info(TMOV)"))
-                        and any(con.execute("SELECT 1 FROM sqlite_master WHERE name = 'TNFEINUTILIZACAO'")))
+                        and any(con.execute("SELECT 1 FROM sqlite_master WHERE name = 'TNFEINUTILIZACAO'"))
+                        and any(c[1] == "CODCLASSTRIB" for c in con.execute("PRAGMA table_info(TMOVITENS)")))
             finally:
                 con.close()
         except sqlite3.Error:
