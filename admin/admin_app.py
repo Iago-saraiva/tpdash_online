@@ -377,6 +377,45 @@ def api_empresa_filiais(eid):
     return jsonify(ok=True)
 
 
+# ------------------------------------------------------------------ classificação e módulos do menu (por empresa)
+SEM_SITE = ("Disponível só no TP DASH online (Render), onde o ADMIN roda junto do site e lê o banco da empresa "
+            "pelo agente. Aberto à parte neste computador, o ADMIN não alcança o banco.")
+
+
+def _site_junto():
+    """Site TP DASH no mesmo processo (Render): é ele quem lê o banco da empresa pelo agente ou pela cópia."""
+    site = sys.modules.get("app")
+    return site if site is not None and hasattr(site, "admin_classificacao") else None
+
+
+def _pelo_site(eid, fn):
+    if not usuarios.empresa(eid):
+        return jsonify(erro="Empresa não encontrada."), 404
+    site = _site_junto()
+    if site is None:
+        return jsonify(erro=SEM_SITE, sem_site=True), 503
+    try:
+        return jsonify(fn(site))
+    except Exception as e:  # noqa: BLE001 - agente desligado, banco fora do ar...
+        return jsonify(erro=f"Não consegui ler o banco da empresa: {e}"), 503
+
+
+@app.route("/api/empresas/<eid>/classificacao", methods=["GET", "POST"])
+@exige
+def api_empresa_classificacao(eid):
+    """Grupo de cada tipo de movimento (venda, pedido, remessa...) e as correções do ADMIN."""
+    aj = (request.get_json(silent=True) or {}).get("ajustes", {}) if request.method == "POST" else None
+    return _pelo_site(eid, lambda s: s.admin_classificacao(eid, aj, g.usuario["login"]))
+
+
+@app.route("/api/empresas/<eid>/modulos", methods=["GET", "POST"])
+@exige
+def api_empresa_modulos(eid):
+    """Módulos que aparecem no menu do site desta empresa (automático pelo uso, ou escolha do ADMIN)."""
+    aj = (request.get_json(silent=True) or {}).get("ajustes", {}) if request.method == "POST" else None
+    return _pelo_site(eid, lambda s: s.admin_modulos(eid, aj, g.usuario["login"], bool(request.args.get("atualizar"))))
+
+
 @app.route("/api/usuarios", methods=["GET", "POST"])
 @exige
 def api_usuarios():

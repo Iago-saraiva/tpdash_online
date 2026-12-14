@@ -5,6 +5,8 @@ import Resumo from "./componentes/Resumo";
 import TabelaEmpresas from "./componentes/TabelaEmpresas";
 import NovaEmpresa from "./componentes/NovaEmpresa";
 import FichaEmpresa from "./componentes/FichaEmpresa";
+import Classificacao from "./componentes/Classificacao";
+import ModulosMenu from "./componentes/ModulosMenu";
 import TabelaUsuarios from "./componentes/TabelaUsuarios";
 import FormUsuario from "./componentes/FormUsuario";
 import Avisos from "./componentes/Avisos";
@@ -96,6 +98,16 @@ export default function App() {
         {empresa && (
           <div className="cartao c12">
             <FichaEmpresa empresa={empresa} agir={agir} />
+          </div>
+        )}
+        {empresa && (
+          <div className="cartao c12">
+            <ModulosMenu key={"m" + empresa.id} empresa={empresa} avisar={avisar} />
+          </div>
+        )}
+        {empresa && (
+          <div className="cartao c12">
+            <Classificacao key={"c" + empresa.id} empresa={empresa} avisar={avisar} />
           </div>
         )}
         <div className="cartao c12" style={{ alignSelf: "start" }}>

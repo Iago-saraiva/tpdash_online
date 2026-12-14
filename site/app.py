@@ -788,10 +788,10 @@ def api_status():
 _cache = {}
 
 
-def _em_cache(chave, segundos, fn):
+def _em_cache(chave, segundos, fn, bid=None):
     """Cache curto para telas pesadas acessadas por vários usuários ao mesmo tempo."""
     agora = time.time()
-    chave = f"{_bid()}:{chave}"
+    chave = f"{bid or _bid()}:{chave}"
     if chave in _cache and agora - _cache[chave][0] < segundos:
         return _cache[chave][1]
     valor = fn()
@@ -1774,16 +1774,18 @@ def api_admin_catalogo():
 
 
 # ------------------------------------------------------------------ classificação dos tipos de movimento
-def _classificacao(com_uso=False):
+# A tela de ajuste fica no TP DASH ADMIN (ficha da empresa), que chama admin_classificacao / admin_modulos.
+def _classificacao(com_uso=False, bid=None):
     """Tipos de movimento desta empresa já classificados (regra automática + correções do ADMIN)."""
+    bid = bid or _bid()
     def montar():
-        tipos = classificacao.ler_tipos(banco(), C()["empresa"])
-        ajustes = usuarios.config_empresa(_bid(), classificacao.CHAVE_CONFIG) or {}
+        tipos = classificacao.ler_tipos(banco(bid), C(bid)["empresa"])
+        ajustes = usuarios.config_empresa(bid, classificacao.CHAVE_CONFIG) or {}
         return classificacao.classificar_todos(tipos, ajustes)
-    lista = _em_cache("classificacao", 600, montar)
+    lista = _em_cache("classificacao", 600, montar, bid)
     if not com_uso:
         return lista
-    uso = _em_cache("classificacao_uso", 600, lambda: classificacao.uso_tipos(banco(), C()["empresa"]))
+    uso = _em_cache("classificacao_uso", 600, lambda: classificacao.uso_tipos(banco(bid), C(bid)["empresa"]), bid)
     return [{**t, "qtd": uso.get(t["cod"], (0, 0))[0], "valor": uso.get(t["cod"], (0, 0))[1]} for t in lista]
 
 
@@ -1795,8 +1797,9 @@ def mapa_classificacao():
         return {}
 
 
-def _limpar_cache_classificacao():
-    for k in [k for k in _cache if k.startswith((f"{_bid()}:classificacao", f"{_bid()}:inicio:"))]:
+def _limpar_cache_classificacao(bid=None):
+    bid = bid or _bid()
+    for k in [k for k in _cache if k.startswith((f"{bid}:classificacao", f"{bid}:inicio:"))]:
         _cache.pop(k, None)
 
 
@@ -1807,30 +1810,27 @@ def api_classificacao():
     return jsonify(grupos=classificacao.grupos_lista(), mapa=mapa_classificacao())
 
 
-@app.route("/api/admin/classificacao", methods=["GET", "POST"])
-@exige(admin=True)
-def api_admin_classificacao():
-    """Tela do ADMIN: ver a classificação automática e corrigir o grupo de qualquer tipo."""
-    if request.method == "POST":
-        d = request.get_json(silent=True) or {}
-        validos = {t["cod"] for t in _classificacao()}
-        auto = {t["cod"]: t["auto"] for t in _classificacao()}
-        ajustes = classificacao.limpar_ajustes(d.get("ajustes"), validos)
-        ajustes = {c: g_ for c, g_ in ajustes.items() if auto.get(c) != g_}     # igual ao automático não precisa guardar
-        usuarios.gravar_config_empresa(_bid(), classificacao.CHAVE_CONFIG, ajustes, g.usuario["login"])
-        usuarios.registrar(g.usuario["login"], "classificação dos movimentos",
-                           ", ".join(f"{c}={v}" for c, v in sorted(ajustes.items())) or "voltou ao automático")
-        _limpar_cache_classificacao()
-    return jsonify(grupos=classificacao.grupos_lista(), tipos=_classificacao(com_uso=True), empresa=C()["nome_empresa"])
-
+def admin_classificacao(bid, ajustes=None, por=""):
+    """TP DASH ADMIN: classificação automática da empresa e correções (ajustes=None só lê)."""
+    if ajustes is not None:
+        lista = _classificacao(bid=bid)
+        auto = {t["cod"]: t["auto"] for t in lista}
+        aj = classificacao.limpar_ajustes(ajustes, set(auto))
+        aj = {c: g_ for c, g_ in aj.items() if auto.get(c) != g_}     # igual ao automático não precisa guardar
+        usuarios.gravar_config_empresa(bid, classificacao.CHAVE_CONFIG, aj, por)
+        usuarios.registrar(por, "classificação dos movimentos",
+                           f"{bid}: " + (", ".join(f"{c}={v}" for c, v in sorted(aj.items())) or "voltou ao automático"))
+        _limpar_cache_classificacao(bid)
+    return {"grupos": classificacao.grupos_lista(), "tipos": _classificacao(com_uso=True, bid=bid)}
 
 
 # ------------------------------------------------------------------ módulos sem uso saem do menu
-def _uso_modulos():
+def _uso_modulos(bid=None):
+    bid = bid or _bid()
     def medir():
-        frota_cfg = bool(usuarios.config_empresa(_bid(), "frota_tipos"))
-        return uso_modulos.detectar(banco(), C()["empresa"], frota_cfg)
-    return _em_cache("uso_modulos", 3600, medir)
+        frota_cfg = bool(usuarios.config_empresa(bid, "frota_tipos"))
+        return uso_modulos.detectar(banco(bid), C(bid)["empresa"], frota_cfg)
+    return _em_cache("uso_modulos", 3600, medir, bid)
 
 
 def _modulos_ocultos():
@@ -1841,23 +1841,22 @@ def _modulos_ocultos():
         return set()
 
 
-@app.route("/api/admin/modulos", methods=["GET", "POST"])
-@exige(admin=True)
-def api_admin_modulos():
-    if request.method == "POST":
-        d = request.get_json(silent=True) or {}
-        aj = uso_modulos.limpar_ajustes(d.get("ajustes"))
-        usuarios.gravar_config_empresa(_bid(), uso_modulos.CHAVE_CONFIG, aj, g.usuario["login"])
-        usuarios.registrar(g.usuario["login"], "módulos do menu", ", ".join(f"{m}={v}" for m, v in sorted(aj.items())) or "automático")
-    if request.args.get("atualizar"):
-        _cache.pop(f"{_bid()}:uso_modulos", None)
-    uso = _uso_modulos()
-    aj = usuarios.config_empresa(_bid(), uso_modulos.CHAVE_CONFIG) or {}
+def admin_modulos(bid, ajustes=None, por="", atualizar=False):
+    """TP DASH ADMIN: uso de cada módulo na empresa e a escolha do ADMIN (ajustes=None só lê)."""
+    if ajustes is not None:
+        aj = uso_modulos.limpar_ajustes(ajustes)
+        usuarios.gravar_config_empresa(bid, uso_modulos.CHAVE_CONFIG, aj, por)
+        usuarios.registrar(por, "módulos do menu",
+                           f"{bid}: " + (", ".join(f"{m}={v}" for m, v in sorted(aj.items())) or "automático"))
+    if atualizar:
+        _cache.pop(f"{bid}:uso_modulos", None)
+    uso = _uso_modulos(bid)
+    aj = usuarios.config_empresa(bid, uso_modulos.CHAVE_CONFIG) or {}
     oc = uso_modulos.ocultos(uso, aj)
-    lista = [{"modulo": m, "titulo": PAGINAS[m][1], "regra": uso_modulos.VERIFICADOS[m], "unidade": uso_modulos.UNIDADE[m],
-              "qtd": uso[m]["qtd"], "usado": uso[m]["usado"], "erro": bool(uso[m]["erro"]), "escolha": aj.get(m, ""),
-              "no_menu": m not in oc} for m in uso_modulos.VERIFICADOS]
-    return jsonify(modulos=lista, empresa=C()["nome_empresa"])
+    return {"modulos": [{"modulo": m, "titulo": PAGINAS[m][1], "regra": uso_modulos.VERIFICADOS[m],
+                         "unidade": uso_modulos.UNIDADE[m], "qtd": uso[m]["qtd"], "usado": uso[m]["usado"],
+                         "erro": bool(uso[m]["erro"]), "escolha": aj.get(m, ""), "no_menu": m not in oc}
+                        for m in uso_modulos.VERIFICADOS]}
 
 
 def _banco_da_chave(chave):
