@@ -5,12 +5,13 @@ import { F, fmtData, guardado } from "../formatos";
 import { Link, datasPeriodo, useNav, usePeriodo } from "../navegacao";
 import { useAvisar } from "../componentes/Avisos";
 import { Barras, Colunas, type ItemBarra } from "../componentes/Graficos";
-import { Kpis } from "../componentes/Kpis";
+import { Kpis, type Kpi } from "../componentes/Kpis";
 
 interface Resumo {
   kpis: Record<string, number>;
   comparacao?: Record<string, number> & { rotulo?: string };
-  historico?: { meses: string[]; qtd: number[]; valor: number[] };
+  historico?: { meses: string[]; qtd: number[]; valor: number[]; vendas?: number[]; compras?: number[]; pedidos_venda?: number[] };
+  grupos?: Record<string, number | boolean> | null;
   alertas?: { nivel: string; link: string; qtd: number; texto: string; valor?: number }[];
   aging?: Record<string, { rotulo: string; valor: number; qtd: number }[]>;
   periodo?: [string, string];
@@ -18,7 +19,7 @@ interface Resumo {
 }
 interface Semana { rotulo: string; receber: number; pagar: number; ini: string; fim: string }
 interface Graficos {
-  mov_func?: ItemBarra[]; mov_cat?: ItemBarra[]; mov_tipo?: ItemBarra[];
+  mov_func?: ItemBarra[]; mov_cat?: ItemBarra[]; mov_tipo?: ItemBarra[]; mov_grupo?: (ItemBarra & { grupo?: string })[];
   semanas?: Semana[]; por_semana?: boolean;
   periodo?: [string, string];
   filial?: string | null;
@@ -98,7 +99,7 @@ export default function Inicio() {
   const avisar = useAvisar();
   const [filiais, setFiliais] = useState<Codigo[]>([]);
   const [filial, setFilial] = useState(() => guardado.ler("filial_inicio") || "");
-  const [modoTipo, setModoTipo] = useState(() => (guardado.ler("inicio_movtipo") === "tipo" ? "tipo" : "cat"));
+  const [modoTipo, setModoTipo] = useState(() => { const m = guardado.ler("inicio_movtipo"); return m === "tipo" || m === "cat" ? m : "grupo"; });
   const [resumo, setResumo] = useState<Resumo | null>(null);
   const [graf, setGraf] = useState<Graficos | null>(null);
   const [carregando, setCarregando] = useState(true);
@@ -122,23 +123,36 @@ export default function Inicio() {
   const rotulo = rotuloPeriodo(ini, fim);
   const suf = rotulo !== `${fmtData(ini)} a ${fmtData(fim)}` ? "(mês)" : "(período)";
 
-  let cards = null;
+  let cards: Kpi[] | null = null;
   if (resumo) {
     const k = resumo.kpis;
     const cp = resumo.comparacao || {};
     const h = resumo.historico || { meses: [], qtd: [], valor: [] };
     const pct = (a: number, b?: number) => (b ? ((a - b) / b) * 100 : null);
     const vtxt = `vs ${cp.rotulo || "período anterior"}`;
+    // cards do movimento: pelos grupos da classificação (vendas, pedidos, compras). Cada empresa vê o que usa:
+    // quem não fatura venda (ex.: obras por orçamento) vê os pedidos/orçamentos no lugar.
+    const g = (resumo.grupos || {}) as Record<string, number>;
+    const tem = (x: string) => !!(resumo.grupos && resumo.grupos["tem_" + x]);
+    const mov: Kpi[] = [];
+    if (tem("vendas")) mov.push({ rotulo: `Vendas faturadas ${suf}`, valor: F.compacto(g.vendas, true), variacao: pct(g.vendas, g.ant_vendas), varTexto: vtxt,
+      detalhe: `${F.inteiro(g.vendas_qtd)} vendas` + (g.devolucoes ? ` · devoluções ${F.compacto(g.devolucoes, true)}` : ""), spark: h.vendas, sparkRot: h.meses });
+    if (tem("pedidos_venda") && (!tem("vendas") || !tem("compras"))) mov.push({ rotulo: `Pedidos e orçamentos ${suf}`, valor: F.compacto(g.pedidos_venda, true),
+      variacao: pct(g.pedidos_venda, g.ant_pedidos_venda), varTexto: vtxt, detalhe: `${F.inteiro(g.pedidos_venda_qtd)} documentos`, spark: h.pedidos_venda, sparkRot: h.meses });
+    if (tem("compras")) mov.push({ rotulo: `Compras ${suf}`, valor: F.compacto(g.compras, true), variacao: pct(g.compras, g.ant_compras), varTexto: vtxt,
+      detalhe: `${F.inteiro(g.compras_qtd)} notas de compra`, spark: h.compras, sparkRot: h.meses });
+    if (!mov.length) mov.push(
+      { rotulo: `Movimentos ${suf}`, valor: F.inteiro(k.mov_mes), variacao: pct(k.mov_mes, cp.mov_mes as number), varTexto: vtxt, spark: h.qtd, sparkRot: h.meses },
+      { rotulo: `Valor movimentado ${suf}`, valor: F.compacto(k.mov_mes_valor, true), variacao: pct(k.mov_mes_valor, cp.mov_mes_valor as number), varTexto: vtxt, spark: h.valor, sparkRot: h.meses });
     cards = [
       { rotulo: `A receber em aberto ${suf}`, valor: F.compacto(k.receber_aberto, true), detalhe: `Vencido: ${F.moeda(k.receber_vencido)}`, classe: "destaque" },
       { rotulo: `A pagar em aberto ${suf}`, valor: F.compacto(k.pagar_aberto, true), detalhe: `Vencido: ${F.moeda(k.pagar_vencido)}` },
-      { rotulo: `Movimentos ${suf}`, valor: F.inteiro(k.mov_mes), variacao: pct(k.mov_mes, cp.mov_mes as number), varTexto: vtxt, spark: h.qtd, sparkRot: h.meses },
-      { rotulo: `Valor movimentado ${suf}`, valor: F.compacto(k.mov_mes_valor, true), variacao: pct(k.mov_mes_valor, cp.mov_mes_valor as number), varTexto: vtxt, spark: h.valor, sparkRot: h.meses },
+      ...mov.slice(0, 2),
       { rotulo: "Valor em estoque (hoje)", valor: F.compacto(k.estoque_valor, true), detalhe: "Saldo × custo médio" },
     ];
   }
 
-  const cat = modoTipo === "cat";
+  const cat = modoTipo === "cat", porGrupo = modoTipo === "grupo";
   const sem = graf?.semanas || [];
 
   return (
@@ -170,14 +184,16 @@ export default function Inicio() {
         </div>
         <div className="cartao c5">
           <div className="cartao-cab">
-            <h2>Movimentos por <span>{cat ? "categoria" : "tipo"}</span> <span className="sub">· quantidade no período, clique para abrir</span></h2>
+            <h2>Movimentos por <span>{porGrupo ? "grupo" : cat ? "categoria" : "tipo"}</span> <span className="sub">{porGrupo ? "· valor no período, clique para abrir" : "· quantidade no período, clique para abrir"}</span></h2>
             <select className="campo" style={{ minWidth: "auto", height: 28 }} aria-label="Agrupar movimentos por" value={modoTipo}
               onChange={(e) => { guardado.gravar("inicio_movtipo", e.target.value); setModoTipo(e.target.value); }}>
-              <option value="cat">Categoria</option><option value="tipo">Tipo</option>
+              <option value="grupo">Grupo</option><option value="cat">Categoria</option><option value="tipo">Tipo</option>
             </select>
           </div>
-          {graf ? <Barras key={modoTipo} dados={(cat ? graf.mov_cat : graf.mov_tipo) || []} larguraRotulo={cat ? 230 : 190}
+          {graf ? <Barras key={modoTipo} dados={(porGrupo ? graf.mov_grupo : cat ? graf.mov_cat : graf.mov_tipo) || []} larguraRotulo={porGrupo || cat ? 230 : 190}
+            {...(porGrupo ? { formato: F.moeda, compacto: true, moeda: true } : {})}
             onClick={(x) => {
+              if (porGrupo) { const gr = (x as { grupo?: string }).grupo; if (gr) navegar("/movimentos?grupo=" + gr + mesURL(graf)); return; }
               if (x.rotulo === "Outros") return;
               const cod = x.rotulo.split(" ")[0];
               navegar("/movimentos?" + (cat ? "prefixo=" + encodeURIComponent(cod + ".") : "tipos=" + encodeURIComponent(cod)) + mesURL(graf));

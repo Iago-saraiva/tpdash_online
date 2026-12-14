@@ -161,6 +161,14 @@ def _filtros_mov(a, cfg):
     if tipos:
         where += f" AND M.CODTMV IN ({','.join('?' * len(tipos))})"
         params += tipos
+    grupos = _lista(a.get("grupo"))
+    if grupos:                                  # grupo da classificação (venda, compra, pedido_venda...)
+        cods = [c for c, g in (a.get("_classif") or {}).items() if g in grupos]
+        if cods:
+            where += f" AND M.CODTMV IN ({','.join('?' * len(cods))})"
+            params += cods
+        else:
+            where += " AND 1 = 0"
     if a.get("prefixo"):
         where += " AND M.CODTMV STARTING WITH ?"
         params.append(a["prefixo"].strip())
@@ -218,7 +226,9 @@ def movimentos(banco, cfg, a, limite):
         "clientes": int(df["CODCFO"].nunique()),
     }
     _cc_depto(df)
-    tabela = df[["IDMOV", "DOCUMENTO", "EMISSAO", "CODTMV", "TIPO", "STATUS", "CODCFO", "CLIENTE", "VENDEDOR", "CENTRO_CUSTO",
+    classif = a.get("_classif") or {}
+    df["GRUPO"] = df["CODTMV"].map(lambda c: rotulo_grupo(classif.get(str(c or "").strip())))
+    tabela = df[["IDMOV", "DOCUMENTO", "EMISSAO", "CODTMV", "TIPO", "GRUPO", "STATUS", "CODCFO", "CLIENTE", "VENDEDOR", "CENTRO_CUSTO",
                  "DEPARTAMENTO", "VALOR"]]
     return {
         "periodo": [ini.isoformat(), fim.isoformat()],
@@ -227,6 +237,7 @@ def movimentos(banco, cfg, a, limite):
         "qtd_mes": _por_mes(df, "EMISSAO", "VALOR", ini, fim, contagem=True),
         "por_tipo": _agrupar(df, "TIPO_ROT", "VALOR", 10, contagem=True),
         "por_categoria": _agrupar_categoria(df, "CODTMV", categorias(banco, cfg), 10),
+        "por_grupo": agrupar_grupos(df, "CODTMV", "VALOR", classif),
         "top_clientes": _agrupar(df, "CLIENTE_ROT", "VALOR", 10, outros=False),
         "top_vendedores": _agrupar(df, "VENDEDOR_ROT", "VALOR", 10, outros=False),
         "tabela": _registros(tabela),
@@ -1199,6 +1210,22 @@ def _por_dia(df, col_data, col_valor, ini, fim):
     return [{"rotulo": f"{k[8:10]}/{k[5:7]}", "valor": float(v)} for k, v in s.items()]
 
 
+def rotulo_grupo(g):
+    import classificacao
+    return classificacao.GRUPOS.get(g, {}).get("rotulo", "") if g else ""
+
+
+def agrupar_grupos(df, col_cod, col_valor, classif):
+    """Valor e quantidade por grupo da classificação, na ordem dos grupos (só os que têm movimento)."""
+    import classificacao
+    if df.empty or not classif:
+        return []
+    g = df[col_cod].map(lambda c: classif.get(str(c or "").strip(), "outros"))
+    t = pd.DataFrame({"g": g, "v": pd.to_numeric(df[col_valor], errors="coerce").fillna(0)}).groupby("g")["v"].agg(["sum", "size"])
+    return [{"rotulo": info["rotulo"], "valor": float(t.loc[k, "sum"]), "qtd": int(t.loc[k, "size"]), "grupo": k}
+            for k, info in sorted(classificacao.GRUPOS.items(), key=lambda kv: kv[1]["ordem"]) if k in t.index]
+
+
 def categorias(banco, cfg):
     """Categorias de negócio dos tipos de movimento, tiradas do próprio Puma: os grupos de 2 níveis
     do TTIPOMOV (ex.: 1.2 = Movimentos de Compra, 2.3 = Devoluções de Venda)."""
@@ -1258,7 +1285,7 @@ def _periodo_anterior(ini, fim, hoje):
     return ini - dias, fim_c - dias
 
 
-def inicio(banco, cfg, perm=None, parte=None, a=None):
+def inicio(banco, cfg, perm=None, parte=None, a=None, classif=None):
     """Tela Início, em duas partes para aparecer mais rápido:
     parte 'resumo' (cards, comparação, histórico, alertas, atraso) e 'graficos' (funcionário, tipo, semanas)."""
     hoje = HOJE()
@@ -1288,10 +1315,12 @@ def inicio(banco, cfg, perm=None, parte=None, a=None):
         ini_6 = (pd.Timestamp(fim.replace(day=1)) - pd.DateOffset(months=5)).date()
         desde = min(ini, ini_6, ini_ant)
         hist = _df(banco, """
-            SELECT M.DATAEMISSAO AS EMISSAO, M.VALORLIQUIDO AS VALOR
+            SELECT M.DATAEMISSAO AS EMISSAO, M.VALORLIQUIDO AS VALOR, M.CODTMV
             FROM TMOV M WHERE M.CODEMPRESA = ? AND M.DATAEMISSAO BETWEEN ? AND ? AND (M.STATUS IS NULL OR M.STATUS <> 'C')""" + ft_sql + fm_sql,
             [emp, desde, fim] + ft_par + fm_par)
         _num(hist, "VALOR")
+        classif = classif or {}
+        hist["GRUPO"] = hist["CODTMV"].map(lambda c: classif.get(str(c or "").strip(), "outros")) if not hist.empty else pd.Series(dtype=object)
         he = pd.to_datetime(hist["EMISSAO"], errors="coerce")
         no = lambda i, f: hist[(he >= pd.Timestamp(i)) & (he <= pd.Timestamp(f))]
         atual, ant = no(ini, fim), no(ini_ant, fim_ant)
@@ -1300,6 +1329,18 @@ def inicio(banco, cfg, perm=None, parte=None, a=None):
         meses = pd.period_range(ini_6, fim, freq="M").strftime("%Y-%m")
         h_qtd = hist6.groupby("MES").size().reindex(meses, fill_value=0)
         h_val = hist6.groupby("MES")["VALOR"].sum().reindex(meses, fill_value=0)
+        # ---- por grupo da classificação: vendas (menos devoluções), compras, pedidos...
+        def soma(df, g):
+            m = df["GRUPO"] == g
+            return float(df.loc[m, "VALOR"].sum()), int(m.sum())
+
+        def serie(pos, neg=()):
+            sinal = hist6["GRUPO"].map(lambda g: 1 if g in pos else (-1 if g in neg else 0)) if not hist6.empty else pd.Series(dtype=float)
+            v = (hist6["VALOR"] * sinal).groupby(hist6["MES"]).sum().reindex(meses, fill_value=0) if not hist6.empty else pd.Series(0.0, index=meses)
+            return [float(x) for x in v]
+        g_atual = {k: soma(atual, k) for k in ("venda", "devolucao_venda", "compra", "devolucao_compra", "pedido_venda")}
+        g_ant = {k: soma(ant, k) for k in ("venda", "devolucao_venda", "compra", "devolucao_compra", "pedido_venda")}
+        tem = lambda k: bool(classif) and not hist6.empty and bool(hist6["GRUPO"].eq(k).any())
 
         est = _df(banco, """
             SELECT S.SALDOFISICO1 AS SALDO, COALESCE(NULLIF(S.CUSTOMEDIO, 0), P.CUSTOMEDIO, 0) AS CUSTO
@@ -1357,14 +1398,26 @@ def inicio(banco, cfg, perm=None, parte=None, a=None):
             "comparacao": {"mov_mes": int(len(ant)), "mov_mes_valor": float(ant["VALOR"].sum()),
                            "rotulo": f"{ini_ant.strftime('%d/%m')} a {fim_ant.strftime('%d/%m')}" if ini_ant.year == fim_ant.year == hoje.year
                            else f"{ini_ant.strftime('%d/%m/%y')} a {fim_ant.strftime('%d/%m/%y')}"},
-            "historico": {"meses": list(meses), "qtd": [int(v) for v in h_qtd], "valor": [float(v) for v in h_val]},
+            "historico": {"meses": list(meses), "qtd": [int(v) for v in h_qtd], "valor": [float(v) for v in h_val],
+                          "vendas": serie(["venda"], ["devolucao_venda"]) if classif else [],
+                          "compras": serie(["compra"], ["devolucao_compra"]) if classif else [],
+                          "pedidos_venda": serie(["pedido_venda"]) if classif else []},
+            "grupos": ({
+                "vendas": g_atual["venda"][0] - g_atual["devolucao_venda"][0], "vendas_qtd": g_atual["venda"][1],
+                "devolucoes": g_atual["devolucao_venda"][0],
+                "compras": g_atual["compra"][0] - g_atual["devolucao_compra"][0], "compras_qtd": g_atual["compra"][1],
+                "pedidos_venda": g_atual["pedido_venda"][0], "pedidos_venda_qtd": g_atual["pedido_venda"][1],
+                "ant_vendas": g_ant["venda"][0] - g_ant["devolucao_venda"][0], "ant_compras": g_ant["compra"][0] - g_ant["devolucao_compra"][0],
+                "ant_pedidos_venda": g_ant["pedido_venda"][0],
+                "tem_vendas": tem("venda"), "tem_compras": tem("compra"), "tem_pedidos_venda": tem("pedido_venda"),
+            } if classif else None),
             "aging": aging,
             "alertas": [x for x in alertas if x["qtd"]],
         })
 
     if parte in (None, "graficos"):
         mov = _df(banco, """
-            SELECT M.CODTMV, T.NOME AS TIPO, M.CODVEN1 AS CODVEN, V.NOME AS VENDEDOR
+            SELECT M.CODTMV, T.NOME AS TIPO, M.CODVEN1 AS CODVEN, V.NOME AS VENDEDOR, M.VALORLIQUIDO AS VALOR_MOV
             FROM TMOV M LEFT JOIN TTIPOMOV T ON T.CODTIPOMOV = M.CODTMV AND T.CODEMPRESA = M.CODEMPRESA
             LEFT JOIN TVENDEDOR V ON V.CODVEN = M.CODVEN1 AND V.CODEMPRESA = M.CODEMPRESA
             WHERE M.CODEMPRESA = ? AND M.DATAEMISSAO BETWEEN ? AND ? AND (M.STATUS IS NULL OR M.STATUS <> 'C')""" + ft_sql + fm_sql,
@@ -1396,6 +1449,7 @@ def inicio(banco, cfg, perm=None, parte=None, a=None):
             "por_semana": (fim - ini).days <= 62,
             "mov_tipo": _agrupar(mov, "TIPO_ROT", "VALOR", 8, contagem=True),
             "mov_cat": _agrupar_categoria(mov, "CODTMV", categorias(banco, cfg), 8),
+            "mov_grupo": agrupar_grupos(mov, "CODTMV", "VALOR_MOV", classif or {}),
             "mov_func": _agrupar(mov, "FUNC_ROT", "VALOR", 12, contagem=True),
         })
     return r

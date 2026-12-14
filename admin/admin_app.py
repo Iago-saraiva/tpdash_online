@@ -76,7 +76,17 @@ import usuarios  # noqa: E402  (módulo do site: mesmo banco de usuários e empr
 import copia  # noqa: E402  (cópia das tabelas sincronizadas pelos agentes)
 
 usuarios.iniciar(site=True)
-ONLINE_SEGUNDOS = 75          # o site grava o "visto" do agente a cada ~20-45 s
+ONLINE_SEGUNDOS = 75          # contato do agente lido da memória do site (mesmo processo, no Render)
+ONLINE_SEGUNDOS_BANCO = 35 * 60   # sem o site no mesmo processo: o "visto" do banco é gravado a cada 30 min
+
+
+def _visto_ao_vivo():
+    """Último contato de cada agente direto da memória do site, quando o ADMIN roda no mesmo processo."""
+    site = sys.modules.get("app")
+    try:
+        return site.visto_agentes() if site and hasattr(site, "visto_agentes") else None
+    except Exception:  # noqa: BLE001
+        return None
 
 app = Flask(__name__, static_folder=None)
 if CFG["atras_de_proxy"]:
@@ -269,11 +279,13 @@ def _empresas_com_estado():
         c["atualizada"] = max(c["atualizada"], t["atualizada"] or 0)
     hoje = dt.date.today().isoformat()
     agora = time.time()
+    vivo = _visto_ao_vivo()
+    limite = ONLINE_SEGUNDOS if vivo is not None else ONLINE_SEGUNDOS_BANCO
     lista = usuarios.listar_empresas()
     for e in lista:
         a = est.get(e["id"]) or {}
-        visto = a.get("visto") or 0
-        e["online"] = bool(e["ativa"] and e["tem_chave"] and agora - visto <= ONLINE_SEGUNDOS)
+        visto = max((vivo or {}).get(e["id"]) or 0, a.get("visto") or 0)
+        e["online"] = bool(e["ativa"] and e["tem_chave"] and agora - visto <= limite)
         e["visto"] = dt.datetime.fromtimestamp(visto).strftime("%d/%m/%Y %H:%M:%S") if visto else None
         e["versao"] = a.get("versao") or ""
         e["banco"] = a.get("descricao") or ""

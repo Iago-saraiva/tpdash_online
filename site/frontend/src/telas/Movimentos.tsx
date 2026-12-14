@@ -1,6 +1,6 @@
 // Movimentos: documentos do período com gráficos por mês, categoria, cliente e vendedor.
 import { useEffect, useState } from "react";
-import { opcoesGerais, type Opcoes } from "../api";
+import { api, opcoesGerais, type Opcoes } from "../api";
 import { F, fmtData, guardado } from "../formatos";
 import { Kpis } from "../componentes/Kpis";
 import { Barras, Colunas, type ItemBarra } from "../componentes/Graficos";
@@ -12,31 +12,36 @@ interface Resp {
   kpis: { qtd: number; valor: number; bruto: number; clientes: number };
   periodo: [string, string];
   por_mes: { rotulo: string; valor: number }[]; qtd_mes: { rotulo: string; valor: number }[];
-  por_categoria: ItemBarra[]; por_tipo: ItemBarra[]; top_clientes: ItemBarra[]; top_vendedores: ItemBarra[];
+  por_categoria: ItemBarra[]; por_tipo: ItemBarra[]; por_grupo?: (ItemBarra & { grupo?: string })[]; top_clientes: ItemBarra[]; top_vendedores: ItemBarra[];
   tabela: DadosTabela; truncado: boolean;
 }
 
-const PADRAO = { ini: "", fim: "", tipos: "", prefixo: "", vendedor: "", cliente: "", ccusto: "", depto: "", filial: "", cancelados: "" };
+const PADRAO = { ini: "", fim: "", grupo: "", tipos: "", prefixo: "", vendedor: "", cliente: "", ccusto: "", depto: "", filial: "", cancelados: "" };
 
 export default function Movimentos() {
   const f = useFiltros(PADRAO, { periodo: true });
   const [o, setO] = useState<Opcoes | null>(null);
   useEffect(() => { opcoesGerais().then(setO).catch(() => setO({})); }, []);
+  const [grupos, setGrupos] = useState<{ cod: string; nome: string }[]>([]);
+  useEffect(() => {
+    api<{ grupos: { id: string; rotulo: string }[] }>("/api/classificacao").then((r) => setGrupos(r.grupos.map((g) => ({ cod: g.id, nome: g.rotulo })))).catch(() => {});
+  }, []);
   // como antes: as opções chegam antes da primeira busca
   const { dados: d, carregando } = useDados<Resp>("/api/movimentos", f, o !== null);
   const abrirDoc = useAbrirDocumento();
   const [metrica, setMetrica] = useState("valor");
-  const [modo, setModo] = useState(() => (guardado.ler("mov_modo_tipo") === "tipo" ? "tipo" : "cat"));
+  const [modo, setModo] = useState(() => { const m = guardado.ler("mov_modo_tipo"); return m === "tipo" || m === "cat" ? m : "grupo"; });
 
   // sem datas nos filtros: mostra o período que o servidor usou
   const ini = f.form.ini || d?.periodo[0] || "", fim = f.form.fim || d?.periodo[1] || "";
   const moeda = metrica !== "qtd";
-  const cat = modo === "cat";
+  const cat = modo === "cat", porGrupo = modo === "grupo";
 
   return (
     <div className={carregando ? "carregando" : ""} style={{ display: "contents" }}>
       <FormFiltros f={f} aoLimpar={() => f.limpar()}>
         <Periodo f={f} ini={ini} fim={fim} />
+        <label>Grupo<Escolha f={f} nome="grupo" lista={grupos} vazio="Todos os grupos" /></label>
         <label>Tipo de movimento<Escolha f={f} nome="tipos" className="largo" lista={o?.tipos || []} vazio="Todos os tipos" /></label>
         <label>Cliente<Texto f={f} nome="cliente" placeholder="código ou nome" /></label>
         <label>Filial<Escolha f={f} nome="filial" lista={o?.filiais || []} vazio="Todas" /></label>
@@ -66,13 +71,15 @@ export default function Movimentos() {
           <div>{d && <Colunas series={[{ nome: moeda ? "Valor" : "Quantidade", pontos: moeda ? d.por_mes : d.qtd_mes }]} formato={moeda ? F.moeda : F.inteiro} moeda={moeda} />}</div>
         </div>
         <div className="cartao c4">
-          <div className="cartao-cab"><h2>Por <span>{cat ? "categoria" : "tipo"}</span> <span className="sub">· quantidade, clique para filtrar</span></h2>
+          <div className="cartao-cab"><h2>Por <span>{porGrupo ? "grupo" : cat ? "categoria" : "tipo"}</span> <span className="sub">{porGrupo ? "· valor, clique para filtrar" : "· quantidade, clique para filtrar"}</span></h2>
             <select className="campo" style={{ minWidth: "auto", height: 28 }} aria-label="Agrupar por" value={modo}
               onChange={(e) => { guardado.gravar("mov_modo_tipo", e.target.value); setModo(e.target.value); }}>
-              <option value="cat">Categoria</option><option value="tipo">Tipo</option>
+              <option value="grupo">Grupo</option><option value="cat">Categoria</option><option value="tipo">Tipo</option>
             </select>
           </div>
-          <div>{d && <Barras key={modo} dados={cat ? d.por_categoria : d.por_tipo} onClick={(x) => {
+          <div>{d && <Barras key={modo} dados={(porGrupo ? d.por_grupo : cat ? d.por_categoria : d.por_tipo) || []}
+            {...(porGrupo ? { formato: F.moeda, compacto: true, moeda: true } : {})} onClick={(x) => {
+            if (porGrupo) { const gr = (x as { grupo?: string }).grupo; if (gr) f.aplicar({ grupo: gr }); return; }
             if (x.rotulo === "Outros") return;
             if (cat) f.aplicar({ prefixo: x.rotulo.split(" ")[0] + "." });
             else f.aplicar({ tipos: x.rotulo.split(" ")[0] });

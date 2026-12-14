@@ -4,6 +4,8 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "../api";
 import { useAvisar } from "../componentes/Avisos";
 import { Tabela, type DadosTabela } from "../componentes/Tabela";
+import { Classificacao } from "../componentes/Classificacao";
+import { ModulosMenu } from "../componentes/ModulosMenu";
 
 interface Usuario {
   id: number; login: string; nome: string; admin: boolean; ativo: boolean; modulos: string[]; trocar_senha?: boolean; ultimo_acesso?: string;
@@ -313,6 +315,8 @@ export default function Admin() {
           <div><button className="btn primario">Salvar usuário</button></div>
         </form>
       </div>
+      <Classificacao avisar={avisar} />
+      <ModulosMenu avisar={avisar} />
       <StatusSync avisar={avisar} />
       <TesteRB avisar={avisar} />
       <div className="cartao c12"><div className="cartao-cab"><h2>Últimos acessos e ações</h2></div><Tabela dados={tabAcessos} /></div>

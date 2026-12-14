@@ -13,6 +13,7 @@ from flask import (Flask, Response, abort, g, jsonify, redirect, render_template
 
 import assistente
 import bancos
+import classificacao
 import config
 import copia
 import copia_leitura
@@ -23,6 +24,7 @@ import servicos
 import rb_sync
 import relatorios_rb
 import usuarios
+import uso_modulos
 
 CFG = config.carregar()
 SITE = CFG["site"]              # TP DASH online: cada empresa (cliente) tem seu agente; ver nuvem.py
@@ -600,7 +602,8 @@ def _spa(tela, titulo, **dados):
         d.update(
             empresa=C()["nome_empresa"], modo=C()["modo"],
             usuario={"nome": u["nome"], "admin": bool(u.get("admin")), "modulos": list(u["modulos"])},
-            paginas=[{"chave": k, "url": v[0], "titulo": v[1]} for k, v in PAGINAS.items() if k in u["modulos"]],
+            paginas=[{"chave": k, "url": v[0], "titulo": v[1]} for k, v in PAGINAS.items()
+                     if k in u["modulos"] and (k not in _modulos_ocultos() or k == tela)],
             react=sorted(TELAS_REACT), admin_link=bool(u.get("admin") and _bid()),
             bancos=_lista_bancos(_bancos_usuario(u)), banco_atual=_bid(),
         )
@@ -654,6 +657,7 @@ def _args():
     a = request.args.to_dict()
     a.pop("_tipos_perm", None)
     a.pop("_frota", None)
+    a.pop("_classif", None)
     a["_tipos_perm"] = _tipos()
     return a
 
@@ -816,13 +820,16 @@ def api_inicio():
     chave = f"inicio:{parte}:{a['ini']}:{a['fim']}:{a['filial']}:" + ",".join(_tipos())
     if request.args.get("atualizar"):
         _cache.pop(f"{_bid()}:{chave}", None)
-    return jsonify(_em_cache(chave, 120, lambda: servicos.inicio(banco(), C(), _tipos(), parte, a)))
+    classif = mapa_classificacao()
+    return jsonify(_em_cache(chave, 120, lambda: servicos.inicio(banco(), C(), _tipos(), parte, a, classif)))
 
 
 @app.route("/api/movimentos")
 @exige("movimentos")
 def api_movimentos():
-    d = servicos.movimentos(banco(), C(), _args(), CFG["limite_linhas"])
+    a = _args()
+    a["_classif"] = mapa_classificacao()
+    d = servicos.movimentos(banco(), C(), a, CFG["limite_linhas"])
     return _resposta("movimentos", "Movimentos", d, _sub_filtros())
 
 
@@ -920,6 +927,7 @@ def api_frota_tipos():
         usuarios.registrar(g.usuario["login"], "movimentos do Frotas", ", ".join(f"{c}={v}" for c, v in sorted(escolha.items())))
         for k in [k for k in _cache if k.startswith(f"{_bid()}:frotas:")]:
             _cache.pop(k, None)
+        _cache.pop(f"{_bid()}:uso_modulos", None)
         return jsonify(ok=True, tipos=escolha)
     return jsonify(tipos=servicos.frota_tipos_disponiveis(banco(), C()), escolha=_frota(),
                    pode_configurar=bool(g.usuario.get("admin")))
@@ -1764,6 +1772,94 @@ def api_admin_catalogo():
     return jsonify(relatorios=prontos + consultas + rb, tipos=tipos, bancos=_lista_bancos(_bancos_usuario(g.usuario)),
                    empresa=C()["nome_empresa"], empresa_id=_bid(), site=SITE)
 
+
+# ------------------------------------------------------------------ classificação dos tipos de movimento
+def _classificacao(com_uso=False):
+    """Tipos de movimento desta empresa já classificados (regra automática + correções do ADMIN)."""
+    def montar():
+        tipos = classificacao.ler_tipos(banco(), C()["empresa"])
+        ajustes = usuarios.config_empresa(_bid(), classificacao.CHAVE_CONFIG) or {}
+        return classificacao.classificar_todos(tipos, ajustes)
+    lista = _em_cache("classificacao", 600, montar)
+    if not com_uso:
+        return lista
+    uso = _em_cache("classificacao_uso", 600, lambda: classificacao.uso_tipos(banco(), C()["empresa"]))
+    return [{**t, "qtd": uso.get(t["cod"], (0, 0))[0], "valor": uso.get(t["cod"], (0, 0))[1]} for t in lista]
+
+
+def mapa_classificacao():
+    """{codtmv: grupo} para as telas (vazio se o banco não responder)."""
+    try:
+        return classificacao.mapa(_classificacao())
+    except db.ErroBanco:
+        return {}
+
+
+def _limpar_cache_classificacao():
+    for k in [k for k in _cache if k.startswith((f"{_bid()}:classificacao", f"{_bid()}:inicio:"))]:
+        _cache.pop(k, None)
+
+
+@app.route("/api/classificacao")
+@exige()
+def api_classificacao():
+    """Grupo de cada tipo de movimento, para as telas separarem venda, pedido, remessa, consumo..."""
+    return jsonify(grupos=classificacao.grupos_lista(), mapa=mapa_classificacao())
+
+
+@app.route("/api/admin/classificacao", methods=["GET", "POST"])
+@exige(admin=True)
+def api_admin_classificacao():
+    """Tela do ADMIN: ver a classificação automática e corrigir o grupo de qualquer tipo."""
+    if request.method == "POST":
+        d = request.get_json(silent=True) or {}
+        validos = {t["cod"] for t in _classificacao()}
+        auto = {t["cod"]: t["auto"] for t in _classificacao()}
+        ajustes = classificacao.limpar_ajustes(d.get("ajustes"), validos)
+        ajustes = {c: g_ for c, g_ in ajustes.items() if auto.get(c) != g_}     # igual ao automático não precisa guardar
+        usuarios.gravar_config_empresa(_bid(), classificacao.CHAVE_CONFIG, ajustes, g.usuario["login"])
+        usuarios.registrar(g.usuario["login"], "classificação dos movimentos",
+                           ", ".join(f"{c}={v}" for c, v in sorted(ajustes.items())) or "voltou ao automático")
+        _limpar_cache_classificacao()
+    return jsonify(grupos=classificacao.grupos_lista(), tipos=_classificacao(com_uso=True), empresa=C()["nome_empresa"])
+
+
+
+# ------------------------------------------------------------------ módulos sem uso saem do menu
+def _uso_modulos():
+    def medir():
+        frota_cfg = bool(usuarios.config_empresa(_bid(), "frota_tipos"))
+        return uso_modulos.detectar(banco(), C()["empresa"], frota_cfg)
+    return _em_cache("uso_modulos", 3600, medir)
+
+
+def _modulos_ocultos():
+    """Módulos que não aparecem no menu desta empresa (sem uso ou escondidos pelo ADMIN)."""
+    try:
+        return uso_modulos.ocultos(_uso_modulos(), usuarios.config_empresa(_bid(), uso_modulos.CHAVE_CONFIG))
+    except Exception:  # noqa: BLE001 - banco fora do ar: mostra tudo
+        return set()
+
+
+@app.route("/api/admin/modulos", methods=["GET", "POST"])
+@exige(admin=True)
+def api_admin_modulos():
+    if request.method == "POST":
+        d = request.get_json(silent=True) or {}
+        aj = uso_modulos.limpar_ajustes(d.get("ajustes"))
+        usuarios.gravar_config_empresa(_bid(), uso_modulos.CHAVE_CONFIG, aj, g.usuario["login"])
+        usuarios.registrar(g.usuario["login"], "módulos do menu", ", ".join(f"{m}={v}" for m, v in sorted(aj.items())) or "automático")
+    if request.args.get("atualizar"):
+        _cache.pop(f"{_bid()}:uso_modulos", None)
+    uso = _uso_modulos()
+    aj = usuarios.config_empresa(_bid(), uso_modulos.CHAVE_CONFIG) or {}
+    oc = uso_modulos.ocultos(uso, aj)
+    lista = [{"modulo": m, "titulo": PAGINAS[m][1], "regra": uso_modulos.VERIFICADOS[m], "unidade": uso_modulos.UNIDADE[m],
+              "qtd": uso[m]["qtd"], "usado": uso[m]["usado"], "erro": bool(uso[m]["erro"]), "escolha": aj.get(m, ""),
+              "no_menu": m not in oc} for m in uso_modulos.VERIFICADOS]
+    return jsonify(modulos=lista, empresa=C()["nome_empresa"])
+
+
 def _banco_da_chave(chave):
     """Banco a que pertence a chave de um relatório do RB (None para relatórios prontos / consultas)."""
     if "|rb:" in chave:
@@ -1838,15 +1934,83 @@ def api_usuarios():
 
 
 # ------------------------------------------------------------------ TP DASH online: agentes e empresas
+# Consumo do banco (Neon): o agente chama /agente/pedidos a cada ~25 s, o dia todo. Se cada chamada fosse ao
+# banco, o Neon nunca "dormiria" (ele só para depois de 5 min sem nenhuma consulta) e a cota mensal acabaria.
+# Por isso, enquanto ninguém usa o site, as chamadas dos agentes não tocam no banco:
+#   - a chave do agente conferida fica guardada em memória por CHAVE_CACHE_S;
+#   - o "visto", o resumo da sincronização e a leitura das filiais são gravados todos juntos, de BATIMENTO_MIN
+#     em BATIMENTO_MIN minutos, sempre na mesma hora do relógio (ex.: :00 e :30), numa só ida ao banco;
+#   - o TP DASH ADMIN (mesmo processo) lê o "visto" direto da memória, então o "online" continua na hora.
+CHAVE_CACHE_S = 900
+BATIMENTO_MIN = int(os.environ.get("TPDASH_BATIMENTO_MIN", "30"))
+FILIAIS_HORAS = 6
+_CHAVES = {}              # hash da chave -> (empresa, válido até)
+_PENDENTE = {}            # empresa -> {"visto": t, "resumo": {...}} ainda não gravados no banco
+_CARGA = {}               # empresa -> última vez que chegou um pacote de linhas (banco já acordado)
+_TRAVA_BAT = threading.Lock()
+_BAT_RODANDO = False
+
+
 def _agente_autenticado():
     """Empresa dona da chave enviada pelo agente (Authorization: Bearer <chave>) ou None."""
     if not SITE:
         return None
+    import hashlib
     auth = request.headers.get("Authorization", "")
-    eid = usuarios.empresa_por_chave(auth[7:].strip() if auth.startswith("Bearer ") else "")
-    if not eid:
+    chave = auth[7:].strip() if auth.startswith("Bearer ") else ""
+    h = hashlib.sha256(chave.encode()).hexdigest()
+    agora = time.time()
+    c = _CHAVES.get(h)
+    if c and c[1] > agora:
+        return c[0]
+    eid = usuarios.empresa_por_chave(chave)
+    if eid:
+        _CHAVES[h] = (eid, agora + CHAVE_CACHE_S)
+        _iniciar_batimento()
+    else:
+        _CHAVES.pop(h, None)
         time.sleep(0.5)                     # atrasa quem tenta adivinhar chaves
     return eid
+
+
+def visto_agentes():
+    """{empresa: último contato do agente} em memória (o TP DASH ADMIN usa para o "online")."""
+    return {eid: p["visto"] for eid, p in list(_PENDENTE.items()) if p.get("visto")}
+
+
+def _gravar_batimento():
+    """Uma ida ao banco para todos os agentes: visto, resumo da sincronização e filiais vencidas."""
+    with _TRAVA_BAT:
+        pend = dict(_PENDENTE)
+        for p in _PENDENTE.values():
+            p.pop("resumo", None)
+    for eid, p in pend.items():
+        try:
+            if p.get("visto"):
+                usuarios.gravar_estado_agente(eid, p["visto"])
+                _GRAVADO[eid] = p["visto"]
+            if p.get("resumo") is not None:
+                usuarios.gravar_sinc_agente(eid, p["resumo"])
+            if eid not in _LENDO_FILIAIS and usuarios.filiais_vencidas(eid, FILIAIS_HORAS * 3600):
+                _LENDO_FILIAIS.add(eid)
+                threading.Thread(target=_ler_filiais, args=(eid,), daemon=True).start()
+        except Exception:  # noqa: BLE001 - banco fora do ar: tenta de novo no próximo batimento
+            app.logger.exception("Falha ao gravar o estado do agente %s", eid)
+
+
+def _iniciar_batimento():
+    global _BAT_RODANDO
+    with _TRAVA_BAT:
+        if _BAT_RODANDO:
+            return
+        _BAT_RODANDO = True
+
+    def laco():
+        passo = BATIMENTO_MIN * 60
+        while True:
+            time.sleep(passo - (time.time() % passo) + 2)       # próxima hora "redonda" (:00, :30...)
+            _gravar_batimento()
+    threading.Thread(target=laco, daemon=True, name="batimento-agentes").start()
 
 
 def _corpo_json():
@@ -1873,6 +2037,8 @@ def agente_ola():
     ag.versao = str(d.get("versao") or "")[:20]
     ag.ip = request.remote_addr or ""
     ag.visto = time.time()
+    with _TRAVA_BAT:
+        _PENDENTE.setdefault(eid, {})["visto"] = ag.visto
     usuarios.registrar("agente", "agente conectado", f"{eid} · IP {ag.ip} · {ag.info.get('descricao') or ''}")
     usuarios.gravar_estado_agente(eid, ag.visto, ag.versao, ag.info.get("descricao"), ag.ip)
     _GRAVADO[eid] = ag.visto
@@ -1921,14 +2087,9 @@ def _ler_filiais(eid):
 
 
 def _atualizar_estado(eid, ag):
-    agora = time.time()
-    if agora - _GRAVADO.get(eid, 0) < 20:
-        return
-    _GRAVADO[eid] = agora
-    usuarios.gravar_estado_agente(eid, agora)
-    if eid not in _LENDO_FILIAIS and usuarios.filiais_vencidas(eid, 1800):
-        _LENDO_FILIAIS.add(eid)
-        threading.Thread(target=_ler_filiais, args=(eid,), daemon=True).start()
+    """Só em memória: vai para o banco no próximo batimento (ver _gravar_batimento)."""
+    with _TRAVA_BAT:
+        _PENDENTE.setdefault(eid, {})["visto"] = time.time()
 
 
 @app.route("/agente/pedidos")
@@ -1957,9 +2118,14 @@ def agente_sinc():
         resumo = d.get("resumo") if isinstance(d.get("resumo"), dict) else None
         if resumo is not None:
             resumo["recebido"] = time.time()          # hora do site: diz se a cópia está em dia
-        usuarios.gravar_sinc_agente(eid, resumo)
+        if time.time() - _CARGA.get(eid, 0) < 300:
+            usuarios.gravar_sinc_agente(eid, resumo)  # a rodada trouxe linhas: o banco já está acordado
+        else:
+            with _TRAVA_BAT:                          # rodada sem mudanças: grava no próximo batimento
+                _PENDENTE.setdefault(eid, {})["resumo"] = resumo
         copia_leitura.esquecer(eid)
         return jsonify(ok=True)
+    _CARGA[eid] = time.time()
     try:
         return jsonify(copia.receber(eid, d))
     except copia.ErroCopia as e:
