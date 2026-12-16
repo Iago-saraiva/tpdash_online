@@ -1094,3 +1094,17 @@ table.tributos-item td.num { min-width: 96px; }
 table.dados.classif td .campo { height: 28px; width: 290px; min-width: 0; font-size: 12.5px; }
 table.dados.classif td.motivo { color: var(--texto-3); max-width: 380px; white-space: normal; font-size: 12px; }
 table.dados.classif tr.mudado td { background: var(--alerta-fundo); }
+
+/* "Mudar grade": escolher as colunas das tabelas */
+.grade-modal { width: min(820px, 100%); }
+.grade-corpo { display: grid; grid-template-columns: 1.2fr 1fr; gap: 18px; }
+.grade-corpo h3 { margin: 0 0 4px; font-size: 14px; }
+.grade-corpo .nota { margin: 0 0 8px; font-size: 12.5px; }
+.grade-corpo .busca { width: 100%; margin-bottom: 8px; }
+.grade-lista { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 52vh; overflow: auto; }
+.grade-lista li { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border: 1px solid var(--borda); border-radius: 8px; font-size: 13px; }
+.grade-lista li.oculta { opacity: .55; }
+.grade-lista li > label, .grade-lista li > span:first-child { flex: 1; min-width: 0; }
+.grade-acoes { display: flex; gap: 4px; margin-left: auto; }
+.grade-acoes .btn { padding: 2px 8px; min-width: 0; }
+@media (max-width: 700px) { .grade-corpo { grid-template-columns: 1fr; } .grade-lista { max-height: none; } }

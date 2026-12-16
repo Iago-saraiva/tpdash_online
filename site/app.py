@@ -13,6 +13,7 @@ from flask import (Flask, Response, abort, g, jsonify, redirect, render_template
 
 import assistente
 import bancos
+import campos_extras
 import classificacao
 import config
 import copia
@@ -1248,6 +1249,34 @@ def _checar_chave(chave):
     if tipo == "sq" and ident.isdigit() and _pode_consulta(usuarios.consulta(int(ident))):
         return
     abort(404)
+
+
+# ------------------------------------------------------------------ "Mudar grade": colunas de cada tabela, por usuário
+_GRADE_MODULO = {"movimentos": "movimentos", "fiscal": "fiscal", "financeiro": "financeiro",
+                 "clientes": "cadastros", "produtos": "cadastros"}
+
+
+@app.route("/api/grade/<tela>", methods=["GET", "POST"])
+@exige()
+def api_grade(tela):
+    """Colunas que o usuário escolheu ver numa tabela (ordem, escondidas e campos incluídos)."""
+    mod = _GRADE_MODULO.get(tela)
+    if not mod or mod not in g.usuario["modulos"]:
+        abort(404)
+    chave = f"grade:{tela}:{g.usuario['login']}"
+    if request.method == "POST":
+        d = request.get_json(silent=True) or {}
+        txt = lambda v: [str(x)[:60] for x in v][:80] if isinstance(v, list) else []  # noqa: E731
+        grade = {"ordem": txt(d.get("ordem")), "ocultas": txt(d.get("ocultas")),
+                 "extras": campos_extras.escolhidos(tela, ",".join(txt(d.get("extras"))))}
+        if not any(grade.values()):
+            usuarios.excluir_layout(chave)
+        else:
+            usuarios.salvar_layout(chave, grade, g.usuario["login"])
+        return jsonify(ok=True, grade=grade)
+    grade = usuarios.obter_layout(chave) or {}
+    grade.pop("_info", None)
+    return jsonify(campos=campos_extras.lista(tela), grade=grade)
 
 
 @app.route("/api/layout/<path:chave>", methods=["GET", "POST"])

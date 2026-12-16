@@ -52,7 +52,7 @@ export const guardado = {
 
 /* ------------------------------------------------------------ células das tabelas */
 export const MOEDA = /^(VALOR|TOTAL|PRECO|CUSTO|LIMITE|VLR_UNIT|VALOR_.*|CUSTO_.*|.*_VALOR)$/i;
-export const SOMAVEL = /^(VALOR|TOTAL|VALOR_ESTOQUE|VALOR_BAIXADO|VALOR_DOC|.*_VALOR)$/i;
+export const SOMAVEL = /^(VALOR|TOTAL|VALOR_ESTOQUE|VALOR_BAIXADO|VALOR_DOC|VALOR_BRUTO|SUBTOTAL|.*_VALOR)$/i;
 const DATA = /^(EMISSAO|VENCIMENTO|BAIXA|CADASTRO|ULTIMA_VENDA|DATA.*|DT.*)$/i;
 export const sem$ = (s: string) => s.replace("R$ ", "");
 
@@ -97,7 +97,7 @@ export function agregar(vals: unknown[], ag: string): unknown {
 const ROTULOS: Record<string, string> = { CPF_CNPJ: "CPF/CNPJ", NCM: "NCM", CEST: "CEST", CODCFO: "Cód. cliente", CODTMV: "Tipo mov.", CODLOC: "Local", UND: "Und",
   VLR_UNIT: "Vlr unit.", SIT_DENTRO: "Sit. dentro UF", SIT_FORA: "Sit. fora UF", DESC_DENTRO: "Descr. dentro", DESC_FORA: "Descr. fora",
   CST_PISCOFINS: "CST PIS/COFINS", DIAS_ATRASO: "Dias atraso", VALOR_BAIXADO: "Valor baixado", VALOR_ESTOQUE: "Valor estoque",
-  CUSTO_MEDIO: "Custo médio", modulos: "Módulos", usuario: "Usuário", acao: "Ação", ultimo_acesso: "Último acesso", CODIGO: "Código", CENTRO_CUSTO: "Centro de custo", COD_FABRICANTE: "Cód. fabricante", CODPRD_INT: "Cód. interno", SITUACAO: "Situação", DOCUMENTO: "Documento", NOME_LOCAL: "Nome do local", TIPO_DOC: "Tipo doc.", ULTIMA_VENDA: "Última venda", EMISSAO: "Emissão", PRECO: "Preço", ORIGEM: "Origem", LANCAMENTOS: "Lançamentos", PAGREC: "Pagar/Receber" };
+  CUSTO_MEDIO: "Custo médio", modulos: "Módulos", usuario: "Usuário", acao: "Ação", ultimo_acesso: "Último acesso", CODIGO: "Código", CENTRO_CUSTO: "Centro de custo", COD_FABRICANTE: "Cód. fabricante", CODPRD_INT: "Cód. interno", SITUACAO: "Situação", DOCUMENTO: "Documento", NOME_LOCAL: "Nome do local", TIPO_DOC: "Tipo doc.", ULTIMA_VENDA: "Última venda", EMISSAO: "Emissão", PRECO: "Preço", ORIGEM: "Origem", LANCAMENTOS: "Lançamentos", PAGREC: "Pagar/Receber", VALOR_BRUTO: "Valor bruto", SUBTOTAL: "Subtotal" };
 /** "VALOR_ESTOQUE" vira "Valor estoque" */
 export function rotuloCol(c: string) {
   if (ROTULOS[c]) return ROTULOS[c];

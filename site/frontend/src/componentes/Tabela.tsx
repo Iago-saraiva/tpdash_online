@@ -1,6 +1,7 @@
 // Tabela de dados: filtro rápido, ordenação por coluna, paginação e totais. Mesmo visual das telas antigas.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { F, NUMFMT, SOMAVEL, agregar, fmtCel, fmtData, fmtValor, rotuloCol, sem$ } from "../formatos";
+import { JanelaGrade, ordenarColunas, type GradeCtl } from "./Grade";
 
 export type Linha = unknown[];
 export interface DadosTabela { colunas: string[]; linhas: Linha[] }
@@ -19,9 +20,12 @@ interface Props {
   onClick?: (linha: Linha, colunas: string[]) => void;
   celula?: Celula;
   botoes?: ReactNode;
+  /** botão "Mudar grade" (colunas escolhidas pelo usuário) */
+  grade?: GradeCtl;
 }
 
-export function Tabela({ dados, truncado, ocultar, rotulos, defs, porPagina = 100, onClick, celula, botoes }: Props) {
+export function Tabela({ dados, truncado, ocultar, rotulos, defs, porPagina = 100, onClick, celula, botoes, grade }: Props) {
+  const [mudarGrade, setMudarGrade] = useState(false);
   const [pagina, setPagina] = useState(0);
   const [ordem, setOrdem] = useState<{ i: number; dir: number } | null>(null);
   const [busca, setBusca] = useState("");
@@ -30,8 +34,9 @@ export function Tabela({ dados, truncado, ocultar, rotulos, defs, porPagina = 10
   const cols = useMemo(() => {
     if (!dados) return [];
     const esconder = new Set(ocultar || []);
-    return dados.colunas.map((c, i) => ({ c, i })).filter((x) => !esconder.has(x.c));
-  }, [dados, ocultar]);
+    const base = dados.colunas.map((c, i) => ({ c, i })).filter((x) => !esconder.has(x.c));
+    return grade && !defs ? ordenarColunas(base, grade.escolhas) : base;
+  }, [dados, ocultar, grade, defs]);
   const numericas = useMemo(() => {
     if (!dados) return new Set<number>();
     return new Set(defs ? cols.filter((x) => NUMFMT.has(defs[x.i].formato)).map((x) => x.i)
@@ -59,14 +64,15 @@ export function Tabela({ dados, truncado, ocultar, rotulos, defs, porPagina = 10
   const pag = filtradas.slice(pagina * porPagina, pagina * porPagina + porPagina);
   const ordenar = (i: number) => setOrdem((o) => (o && o.i === i ? { i, dir: -o.dir } : { i, dir: numericas.has(i) ? -1 : 1 }));
   const seta = (i: number) => (ordem && ordem.i === i ? <span className="seta">{ordem.dir > 0 ? "▲" : "▼"}</span> : null);
-  const titulo = (c: string, i: number) => (defs ? defs[i].rotulo : (rotulos && rotulos[c]) || rotuloCol(c));
+  const rotExtras = useMemo(() => Object.fromEntries((grade?.campos || []).map((x) => [x.id, x.rotulo])), [grade]);
+  const titulo = (c: string, i: number) => (defs ? defs[i].rotulo : (rotulos && rotulos[c]) || rotExtras[c] || rotuloCol(c));
 
   let tabela: ReactNode = null;
   if (dados && defs && defs.some((d) => d.abaixo)) {
     tabela = <Empilhada cols={cols} defs={defs} numericas={numericas} todas={filtradas} pag={pag} ordenar={ordenar} seta={seta} />;
   } else if (dados) {
     const comTotais = defs && total && cols.some(({ i }) => defs[i].total !== "nenhum");
-    const somar = defs ? [] : cols.filter(({ c, i }) => numericas.has(i) && SOMAVEL.test(c));
+    const somar = defs ? [] : cols.filter(({ c, i }) => numericas.has(i) && (SOMAVEL.test(c) || /^X_(VALOR|SUBTOTAL)/.test(c)));
     tabela = (
       <table className="dados">
         <thead><tr>
@@ -116,8 +122,13 @@ export function Tabela({ dados, truncado, ocultar, rotulos, defs, porPagina = 10
         <span className="info">{dados ? `${F.inteiro(total)} ${total === 1 ? "linha" : "linhas"}` + (truncado ? " · limite atingido, refine os filtros para ver tudo" : "") : ""}</span>
         <input className="campo busca" placeholder="Filtrar nesta tabela…" value={busca}
           onChange={(e) => { setBusca(e.target.value.toLowerCase()); setPagina(0); }} />
+        {grade && dados && !defs && <button className="btn pequeno" type="button" title="Escolher as colunas desta tabela" onClick={() => setMudarGrade(true)}>Mudar grade</button>}
         {botoes}
       </div>
+      {mudarGrade && grade && dados && (
+        <JanelaGrade grade={grade} titulo={(c) => (rotulos && rotulos[c]) || rotExtras[c] || rotuloCol(c)}
+          colunas={dados.colunas.filter((c) => !(ocultar || []).includes(c))} fechar={() => setMudarGrade(false)} />
+      )}
       <div className="tabela-wrap">{tabela}</div>
       <div className="paginacao">
         {paginas > 1 && <>

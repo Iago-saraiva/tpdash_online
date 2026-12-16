@@ -8,6 +8,7 @@ import { Barras, Rosca, type ItemBarra } from "../componentes/Graficos";
 import { Campos, useGaveta } from "../componentes/Gaveta";
 import { Tabela, type Celula, type DadosTabela, type Linha } from "../componentes/Tabela";
 import { useAbrirFicha } from "../componentes/Ficha";
+import { useGrade } from "../componentes/Grade";
 import { Escolha, Exportar, FormFiltros, Marcar, Texto, useDados, useFiltros } from "../componentes/Filtros";
 
 const ABAS: [string, string][] = [["clientes", "Clientes e fornecedores"], ["produtos", "Produtos e tributação"], ["maquinas", "Máquinas"]];
@@ -39,7 +40,8 @@ function useOpcoes() {
 interface RespCli { kpis: Record<string, number>; por_cidade: ItemBarra[]; por_pessoa: ItemBarra[]; tabela: DadosTabela; truncado: boolean }
 function Clientes() {
   const f = useFiltros({ tipo: "clientes", ativo: "", uf: "", busca: "", acima_limite: "" });
-  const { dados: d, carregando } = useDados<RespCli>("/api/clientes", f);
+  const grade = useGrade("clientes");
+  const { dados: d, carregando } = useDados<RespCli>("/api/clientes", f, grade.pronto, grade.param);
   const abrirFicha = useAbrirFicha();
   const k = d?.kpis;
   return (
@@ -63,8 +65,8 @@ function Clientes() {
         <div className="cartao c8"><div className="cartao-cab"><h2>12 cidades com mais cadastros</h2></div><div>{d && <Barras dados={d.por_cidade} />}</div></div>
         <div className="cartao c4"><div className="cartao-cab"><h2>Pessoa física × jurídica</h2></div><div>{d && <Rosca dados={d.por_pessoa} rotuloTotal="cadastros" />}</div></div>
         <div className="cartao c12">
-          <div className="cartao-cab"><h2>Cadastros</h2><Exportar url="/api/clientes" f={f} /></div>
-          <div><Tabela dados={d?.tabela || null} truncado={d?.truncado} onClick={(r, cols) => abrirFicha(r[cols.indexOf("CODIGO")])} /></div>
+          <div className="cartao-cab"><h2>Cadastros</h2><Exportar url="/api/clientes" f={f} extra={grade.param} /></div>
+          <div><Tabela dados={d?.tabela || null} truncado={d?.truncado} grade={grade} onClick={(r, cols) => abrirFicha(r[cols.indexOf("CODIGO")])} /></div>
         </div>
       </div>
     </div>
@@ -80,7 +82,8 @@ const celulaAlerta: Celula = (c, v) => {
 function Produtos() {
   const o = useOpcoes();
   const f = useFiltros({ grupo: "", busca: "", alerta: "", inativos: "" });
-  const { dados: d, carregando } = useDados<RespProd>("/api/produtos", f, o !== null);
+  const grade = useGrade("produtos");
+  const { dados: d, carregando } = useDados<RespProd>("/api/produtos", f, o !== null && grade.pronto, grade.param);
   const k = d?.kpis;
   return (
     <div className={carregando ? "carregando" : ""} style={{ display: "contents" }}>
@@ -106,8 +109,8 @@ function Produtos() {
         <div className="cartao c6"><div className="cartao-cab"><h2>Alertas de cadastro <span className="sub">· clique para filtrar</span></h2></div>
           <div>{d && <Barras dados={d.alertas} cor="var(--serie-8)" larguraRotulo={170} onClick={(x) => f.aplicar({ alerta: x.rotulo })} />}</div></div>
         <div className="cartao c12">
-          <div className="cartao-cab"><h2>Produtos <span className="sub">· do código mais recente para o mais antigo</span></h2><Exportar url="/api/produtos" f={f} /></div>
-          <div><Tabela dados={d?.tabela || null} truncado={d?.truncado} celula={celulaAlerta} /></div>
+          <div className="cartao-cab"><h2>Produtos <span className="sub">· do código mais recente para o mais antigo</span></h2><Exportar url="/api/produtos" f={f} extra={grade.param} /></div>
+          <div><Tabela dados={d?.tabela || null} truncado={d?.truncado} celula={celulaAlerta} grade={grade} /></div>
         </div>
       </div>
     </div>

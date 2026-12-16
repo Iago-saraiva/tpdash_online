@@ -6,6 +6,7 @@ import { Kpis } from "../componentes/Kpis";
 import { Barras, Colunas, type ItemBarra } from "../componentes/Graficos";
 import { Tabela, type DadosTabela } from "../componentes/Tabela";
 import { useAbrirDocumento } from "../componentes/Documento";
+import { useGrade } from "../componentes/Grade";
 import { Escolha, Exportar, FormFiltros, MultiEscolha, Periodo, Texto, useDados, useFiltros } from "../componentes/Filtros";
 
 interface Resp {
@@ -27,7 +28,8 @@ export default function Movimentos() {
     api<{ grupos: { id: string; rotulo: string }[] }>("/api/classificacao").then((r) => setGrupos(r.grupos.map((g) => ({ cod: g.id, nome: g.rotulo })))).catch(() => {});
   }, []);
   // como antes: as opções chegam antes da primeira busca
-  const { dados: d, carregando } = useDados<Resp>("/api/movimentos", f, o !== null);
+  const grade = useGrade("movimentos");
+  const { dados: d, carregando } = useDados<Resp>("/api/movimentos", f, o !== null && grade.pronto, grade.param);
   const abrirDoc = useAbrirDocumento();
   const [metrica, setMetrica] = useState("valor");
   const [modo, setModo] = useState(() => { const m = guardado.ler("mov_modo_tipo"); return m === "tipo" || m === "cat" ? m : "grupo"; });
@@ -96,8 +98,8 @@ export default function Movimentos() {
         </div>
         <div className="cartao c12">
           <div className="cartao-cab"><h2>Documentos <span className="sub">· clique em uma linha para ver os materiais</span></h2>
-            <Exportar url="/api/movimentos" f={f} /></div>
-          <div><Tabela dados={d?.tabela || null} truncado={d?.truncado} ocultar={OCULTAR}
+            <Exportar url="/api/movimentos" f={f} extra={grade.param} /></div>
+          <div><Tabela dados={d?.tabela || null} truncado={d?.truncado} ocultar={OCULTAR} grade={grade} rotulos={{ VALOR: "Valor líquido" }}
             onClick={(r, cols) => abrirDoc(r[cols.indexOf("IDMOV")])} /></div>
         </div>
       </div>

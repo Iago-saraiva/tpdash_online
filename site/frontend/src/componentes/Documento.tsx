@@ -91,7 +91,7 @@ function Documento({ idmov, voltar, rotuloVoltar }: { idmov: string; voltar?: ()
     corpo = <>
       <Campos pares={[
         ["Tipo", `${v("CODTMV") || ""} ${v("TIPO") || ""}`], ["Emissão", fmtData(v("EMISSAO"))], ["Status", v("STATUS")],
-        ["Cliente", `${v("CODCFO") || ""} ${v("CLIENTE") || ""}`], ["Vendedor", v("VENDEDOR")], ["Valor", F.moeda(v("VALOR") as number)],
+        ["Cliente", `${v("CODCFO") || ""} ${v("CLIENTE") || ""}`], ["Vendedor", v("VENDEDOR")], ["Valor bruto", F.moeda(v("VALOR_BRUTO") as number)], ["Subtotal", F.moeda(v("SUBTOTAL") as number)], ["Valor líquido", F.moeda(v("VALOR") as number)],
         ["Centro de custo", v("CENTRO_CUSTO")], ["Departamento", v("DEPARTAMENTO")],
       ]} />
       {d.tributos_item && Object.keys(d.tributos_item).length > 0

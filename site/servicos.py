@@ -11,6 +11,16 @@ HOJE = dt.date.today
 log = logging.getLogger(__name__)
 
 
+import campos_extras  # noqa: E402  (campos que o usuário inclui pelo botão "Mudar grade")
+
+
+def _num_extras(df):
+    """Campos numéricos incluídos pelo usuário (valores, preços, pesos) viram número para somar e alinhar."""
+    cols = [c for c in df.columns if c in campos_extras.NUMERICOS]
+    if cols:
+        _num(df, *cols)
+
+
 def _df(banco, sql, params=(), limite=None):
     cols, linhas, mais = banco.consultar(sql, params, limite)
     df = pd.DataFrame(linhas, columns=cols)
@@ -92,7 +102,7 @@ def opcoes(banco, cfg):
 SQL_MOV = """
 SELECT M.IDMOV, M.NUMEROMOV AS DOCUMENTO, M.CODTMV, T.NOME AS TIPO, M.DATAEMISSAO AS EMISSAO,
        M.STATUS, M.CODCFO, C.NOME AS CLIENTE, M.CODVEN1 AS CODVEN, V.NOME AS VENDEDOR,
-       M.CODFILIAL AS FILIAL, M.VALORLIQUIDO AS VALOR, M.VALORBRUTO AS VALOR_BRUTO,
+       M.CODFILIAL AS FILIAL, M.VALORLIQUIDO AS VALOR, M.VALORBRUTO AS VALOR_BRUTO, M.VALOROUTROS AS SUBTOTAL,
        M.CODCCUSTO AS CCUSTO, CC.DESCRICAO AS NOME_CCUSTO, M.CODDEPARTAMENTO, DP.NOME AS NOME_DEPARTAMENTO
 FROM TMOV M
 LEFT JOIN TTIPOMOV T ON T.CODTIPOMOV = M.CODTMV AND T.CODEMPRESA = M.CODEMPRESA
@@ -212,8 +222,10 @@ def _filtros_mov(a, cfg):
 
 def movimentos(banco, cfg, a, limite):
     ini, fim, where, params = _filtros_mov(a, cfg)
-    df = _df(banco, SQL_MOV + where + " ORDER BY M.DATAEMISSAO DESC, M.IDMOV DESC", params, limite)
-    _num(df, "VALOR", "VALOR_BRUTO")
+    sql, extras = campos_extras.incluir(SQL_MOV, "movimentos", a.get("campos"))
+    df = _df(banco, sql + where + " ORDER BY M.DATAEMISSAO DESC, M.IDMOV DESC", params, limite)
+    _num(df, "VALOR", "VALOR_BRUTO", "SUBTOTAL")
+    _num_extras(df)
     st = cfg["status_movimento"]
     df["STATUS"] = df["STATUS"].map(lambda s: st.get(s, s) if s else "")
     df["TIPO_ROT"] = df["CODTMV"].fillna("") + " " + df["TIPO"].fillna("")
@@ -229,7 +241,7 @@ def movimentos(banco, cfg, a, limite):
     classif = a.get("_classif") or {}
     df["GRUPO"] = df["CODTMV"].map(lambda c: rotulo_grupo(classif.get(str(c or "").strip())))
     tabela = df[["IDMOV", "DOCUMENTO", "EMISSAO", "CODTMV", "TIPO", "GRUPO", "STATUS", "CODCFO", "CLIENTE", "VENDEDOR", "CENTRO_CUSTO",
-                 "DEPARTAMENTO", "VALOR"]]
+                 "DEPARTAMENTO", "VALOR_BRUTO", "SUBTOTAL", "VALOR"] + extras]
     return {
         "periodo": [ini.isoformat(), fim.isoformat()],
         "kpis": kpis,
@@ -282,6 +294,7 @@ def itens_movimento(banco, cfg, idmov, perm=None):
     if not cab.empty:
         cab["STATUS"] = cab["STATUS"].map(lambda s: st.get(s, s) if s else "")
         _cc_depto(cab)
+        _num(cab, "VALOR", "VALOR_BRUTO", "SUBTOTAL")
     r = {"cabecalho": _registros(cab), "itens": _registros(df.drop(columns=["IDMOV"]))}
     try:
         totais = {(int(idmov), int(x.SEQ)): x.TOTAL for x in df.itertuples(index=False)}
@@ -737,8 +750,10 @@ def financeiro(banco, cfg, a, limite):
     if _filial(a) is not None:
         sql += " AND L.CODFILIAL = ?"
         params.append(_filial(a))
+    sql, extras = campos_extras.incluir(sql, "financeiro", a.get("campos"))
     df = _df(banco, sql + f" ORDER BY {col}, L.IDLAN", params, max(limite, 20000))
     _num(df, "VALOR", "VALOR_BAIXADO")
+    _num_extras(df)
     venc = pd.to_datetime(df["VENCIMENTO"], errors="coerce")
     aberto = df["STATUS"] == "A"
     dias = (pd.Timestamp(hoje) - venc).dt.days
@@ -783,7 +798,7 @@ def financeiro(banco, cfg, a, limite):
     df["NOME_ROT"] = df["NOME"].fillna(df["CODCFO"])
     _cc_depto(df)
     tabela = df[["IDLAN", "TIPO", "SITUACAO", "DOCUMENTO", "PARCELA", "CODCFO", "NOME", "TIPO_DOC", "CENTRO_CUSTO", "DEPARTAMENTO",
-                 "EMISSAO", "VENCIMENTO", "BAIXA", "VALOR", "VALOR_BAIXADO", "DIAS_ATRASO", "HISTORICO"]]
+                 "EMISSAO", "VENCIMENTO", "BAIXA", "VALOR", "VALOR_BAIXADO", "DIAS_ATRASO", "HISTORICO"] + extras]
     return {
         "periodo": [ini.isoformat(), fim.isoformat()],
         "kpis": kpis,
@@ -1117,8 +1132,10 @@ def clientes(banco, cfg, a, limite):
         t = a["busca"].strip()
         sql += " AND (C.CODCFO = ? OR C.CGCCFO = ? OR UPPER(C.NOME) LIKE ? OR UPPER(C.NOMEFANTASIA) LIKE ? OR UPPER(C.CIDADE) LIKE ?)"
         params += [t, t, f"%{t.upper()}%", f"%{t.upper()}%", f"%{t.upper()}%"]
+    sql, _extras = campos_extras.incluir(sql, "clientes", a.get("campos"))
     df = _df(banco, sql + " ORDER BY C.NOME", params, max(limite, 20000))
     _num(df, "LIMITE")
+    _num_extras(df)
     df["TIPO"] = df["TIPO"].map({"C": "Cliente", "F": "Fornecedor", "A": "Cliente/Fornecedor"}).fillna(df["TIPO"])
     df["PESSOA"] = df["PESSOA"].map({"F": "Física", "J": "Jurídica"}).fillna(df["PESSOA"])
     df["ATIVO"] = df["ATIVO"].map({"T": "Ativo", "F": "Inativo"}).fillna(df["ATIVO"])
@@ -1167,8 +1184,10 @@ def produtos(banco, cfg, a, limite):
         t = a["busca"].strip()
         sql += " AND (P.NUMNOFABRIC = ? OR P.CODPRD = ? OR P.CODCLASSFISCAL = ? OR UPPER(P.NOMEFANTASIA) LIKE ?)"
         params += [t, t, t, f"%{t.upper()}%"]
+    sql, _extras = campos_extras.incluir(sql, "produtos", a.get("campos"))
     df = _df(banco, sql + " ORDER BY P.CODPRD DESC", params, max(limite, 50000))
     _num(df, "PRECO", "CUSTO_MEDIO", "SALDO")
+    _num_extras(df)
     for c in ("SIT_DENTRO", "SIT_FORA", "CEST", "NCM"):
         df[c] = df[c].map(lambda v: v.strip() if isinstance(v, str) else v)
     st_dentro = df["SIT_DENTRO"].fillna("")
@@ -1656,7 +1675,7 @@ def fiscal(banco, cfg, a, limite):
         where, params = _where_fiscal(a, cfg, "nfe", "M.NUMEROMOV")
         if where is not None:
             try:
-                df = _df(banco, _SQL_NFE + where, base + params, teto)
+                df = _df(banco, campos_extras.incluir(_SQL_NFE, "fiscal", a.get("campos"))[0] + where, base + params, teto)
                 mais = mais or df.attrs["mais"]
                 chave_mod = df["CHAVE"].astype(str).str.slice(20, 22)
                 df["MODELO"] = df["MODELO"].where(df["MODELO"].notna() & (df["MODELO"].astype(str).str.strip() != ""), chave_mod)
@@ -1673,7 +1692,7 @@ def fiscal(banco, cfg, a, limite):
             df = None
             for sql in (_SQL_NFSE, _SQL_NFSE_SIMPLES):
                 try:
-                    df = _df(banco, sql + where.replace("N.CHAVEACESSONFSE", "N.CHAVEACESSONFSE" if sql is _SQL_NFSE else "N.PROTOCOLO"),
+                    df = _df(banco, campos_extras.incluir(sql, "fiscal", a.get("campos"))[0] + where.replace("N.CHAVEACESSONFSE", "N.CHAVEACESSONFSE" if sql is _SQL_NFSE else "N.PROTOCOLO"),
                              base + params, teto)
                     break
                 except ErroBanco as e:
@@ -1693,12 +1712,13 @@ def fiscal(banco, cfg, a, limite):
 
     cols = ["IDMOV", "MODELO", "SERIE", "NUMERO", "DOCUMENTO", "EMISSAO", "SITUACAO", "CODCFO", "CLIENTE", "CPF_CNPJ", "VALOR",
             "CHAVE", "PROTOCOLO", "AUTORIZACAO", "CSTAT", "MOTIVO", "COD_VERIFICACAO", "CANCELAMENTO", "JUSTIFICATIVA",
-            "CODTMV", "TIPO_MOV", "FILIAL", "STATUS_MOV"]
+            "CODTMV", "TIPO_MOV", "FILIAL", "STATUS_MOV"] + campos_extras.escolhidos("fiscal", a.get("campos"))
     df = pd.concat([p for p in partes if not p.empty], ignore_index=True) if any(not p.empty for p in partes) else pd.DataFrame(columns=cols)
     for c in cols:
         if c not in df.columns:
             df[c] = None
     _num(df, "VALOR")
+    _num_extras(df)
     df["MOTIVO"] = df["MOTIVO"].map(_limpar_motivo)
     df["JUSTIFICATIVA"] = df["JUSTIFICATIVA"].map(_limpar_motivo)
     for c in ("SERIE", "NUMERO", "CSTAT", "CHAVE", "PROTOCOLO", "COD_VERIFICACAO", "DOCUMENTO"):

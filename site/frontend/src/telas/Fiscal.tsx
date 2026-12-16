@@ -8,6 +8,7 @@ import { Barras, Colunas, Rosca, type ItemBarra, type Serie } from "../component
 import { Tabela, type Celula, type DadosTabela, type Linha } from "../componentes/Tabela";
 import { Campos, useGaveta } from "../componentes/Gaveta";
 import { useAbrirDocumento } from "../componentes/Documento";
+import { useGrade } from "../componentes/Grade";
 import { Escolha, Exportar, FormFiltros, MultiEscolha, Periodo, Texto, useDados, useFiltros } from "../componentes/Filtros";
 
 interface Resp {
@@ -84,7 +85,8 @@ export default function Fiscal() {
   const f = useFiltros(PADRAO, { periodo: true });
   const [o, setO] = useState<Opcoes | null>(null);
   useEffect(() => { opcoesGerais().then(setO).catch(() => setO({})); }, []);
-  const { dados: d, carregando } = useDados<Resp>("/api/fiscal", f, o !== null);
+  const grade = useGrade("fiscal");
+  const { dados: d, carregando } = useDados<Resp>("/api/fiscal", f, o !== null && grade.pronto, grade.param);
   const g = useGaveta();
   const ini = f.form.ini || d?.periodo[0] || "", fim = f.form.fim || d?.periodo[1] || "";
   const abrirNota = (r: Linha, cols: string[]) => g.abrir({ titulo: tituloNota(r, cols), corpo: <Nota linha={r} cols={cols} /> });
@@ -145,8 +147,8 @@ export default function Fiscal() {
         </div>
         <div className="cartao c12">
           <div className="cartao-cab"><h2>Notas emitidas <span className="sub">· clique em uma nota para ver chave, protocolo e itens</span></h2>
-            <Exportar url="/api/fiscal" f={f} /></div>
-          <div><Tabela dados={d?.tabela || null} truncado={d?.truncado} ocultar={OCULTAR} rotulos={ROTULOS} celula={celula}
+            <Exportar url="/api/fiscal" f={f} extra={grade.param} /></div>
+          <div><Tabela dados={d?.tabela || null} truncado={d?.truncado} ocultar={OCULTAR} rotulos={ROTULOS} celula={celula} grade={grade}
             onClick={(r, cols) => abrirNota(r, cols)} /></div>
         </div>
       </div>

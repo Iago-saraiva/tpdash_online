@@ -74,6 +74,7 @@ function AbaFicha({ cod, aba, voltar }: { cod: string; aba: string; voltar: () =
     <div className="kpis" style={{ marginBottom: 12 }}><Kpis lista={lista} /></div>
     <div>
       <Tabela dados={x.tabela} truncado={x.truncado} ocultar={["IDMOV", "CODCFO", "CLIENTE"]}
+        rotulos={aba === "movimentos" ? { VALOR: "Valor líquido" } : undefined}
         botoes={<><button className="btn pequeno" onClick={() => bx("xlsx")}>Excel</button><button className="btn pequeno" onClick={() => bx("pdf")}>PDF</button></>}
         onClick={aba === "movimentos" ? (row, cols) => abrirDoc(row[cols.indexOf("IDMOV")], voltar) : undefined} />
     </div>

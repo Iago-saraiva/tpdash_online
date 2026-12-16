@@ -71,7 +71,7 @@ export type Filtros = ReturnType<typeof useFiltros>;
  * Busca os dados da tela sempre que os filtros aplicados mudam.
  * Devolve os últimos dados e se está carregando (a tela antiga fica visível, esmaecida).
  */
-export function useDados<T>(url: string, f: Filtros, pronto = true) {
+export function useDados<T>(url: string, f: Filtros, pronto = true, extra = "") {
   const avisar = useAvisar();
   const [dados, setDados] = useState<T | null>(null);
   const [carregando, setCarregando] = useState(false);
@@ -79,12 +79,12 @@ export function useDados<T>(url: string, f: Filtros, pronto = true) {
     if (!pronto) return;
     let vivo = true;
     setCarregando(true);
-    api<T>(url + "?" + f.consulta)
+    api<T>(url + "?" + f.consulta + (extra ? (f.consulta ? "&" : "") + extra : ""))
       .then((d) => { if (vivo) setDados(d); })
       .catch((e) => { if (vivo) avisar(e.message); })
       .finally(() => { if (vivo) setCarregando(false); });
     return () => { vivo = false; };
-  }, [url, f.consulta, f.versao, pronto, avisar]);
+  }, [url, f.consulta, f.versao, pronto, avisar, extra]);
   return { dados, carregando };
 }
 
@@ -438,12 +438,13 @@ export function MultiEscolha({ f, nome, rotulo, lista, vazio, unidade = "tipos s
 }
 
 /** Botões Excel e PDF: baixam a tabela com os filtros que estão nos campos. */
-export function Exportar({ url, f }: { url: string; f: Filtros }) {
+export function Exportar({ url, f, extra = "" }: { url: string; f: Filtros; extra?: string }) {
   const avisar = useAvisar();
   const [ocupado, setOcupado] = useState("");
   const ir = async (fmt: string) => {
     const p = paraBusca(f.form);
     p.set("formato", fmt);
+    new URLSearchParams(extra).forEach((v, k) => p.set(k, v));
     setOcupado(fmt);
     try { await baixar(url + "?" + p); } catch (e) { avisar((e as Error).message); } finally { setOcupado(""); }
   };

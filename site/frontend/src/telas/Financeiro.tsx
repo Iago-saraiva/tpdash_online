@@ -5,6 +5,7 @@ import { F } from "../formatos";
 import { Kpis } from "../componentes/Kpis";
 import { Barras, Colunas, type ItemBarra, type Serie } from "../componentes/Graficos";
 import { Tabela, type Celula, type DadosTabela } from "../componentes/Tabela";
+import { useGrade } from "../componentes/Grade";
 import { Escolha, Exportar, FormFiltros, MultiEscolha, Periodo, Texto, useDados, useFiltros } from "../componentes/Filtros";
 
 interface Resp {
@@ -26,7 +27,8 @@ export default function Financeiro() {
   const f = useFiltros(PADRAO, { periodo: true });
   const [o, setO] = useState<Opcoes | null>(null);
   useEffect(() => { opcoesGerais().then(setO).catch(() => setO({})); }, []);
-  const { dados: d, carregando } = useDados<Resp>("/api/financeiro", f, o !== null);
+  const grade = useGrade("financeiro");
+  const { dados: d, carregando } = useDados<Resp>("/api/financeiro", f, o !== null && grade.pronto, grade.param);
   const tipo = f.form.tipo;
   const ini = f.form.ini || d?.periodo[0] || "", fim = f.form.fim || d?.periodo[1] || "";
 
@@ -67,8 +69,8 @@ export default function Financeiro() {
             onClick={(x) => { if (x.rotulo !== "Outros") f.aplicar({ cliente: x.rotulo }); }} />}</div>
         </div>
         <div className="cartao c12">
-          <div className="cartao-cab"><h2>Títulos</h2><Exportar url="/api/financeiro" f={f} /></div>
-          <div><Tabela dados={d?.tabela || null} truncado={d?.truncado} ocultar={OCULTAR} celula={celula} /></div>
+          <div className="cartao-cab"><h2>Títulos</h2><Exportar url="/api/financeiro" f={f} extra={grade.param} /></div>
+          <div><Tabela dados={d?.tabela || null} truncado={d?.truncado} ocultar={OCULTAR} celula={celula} grade={grade} /></div>
         </div>
       </div>
     </div>
