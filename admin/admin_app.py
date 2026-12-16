@@ -74,6 +74,8 @@ CFG = _carregar()
 sys.path.insert(0, CFG["pasta_site"])
 import usuarios  # noqa: E402  (módulo do site: mesmo banco de usuários e empresas)
 import copia  # noqa: E402  (cópia das tabelas sincronizadas pelos agentes)
+sys.path.insert(0, AQUI)
+import saude  # noqa: E402  (problemas de cada empresa e aviso por e-mail)
 
 usuarios.iniciar(site=True)
 ONLINE_SEGUNDOS = 75          # contato do agente lido da memória do site (mesmo processo, no Render)
@@ -302,6 +304,7 @@ def _empresas_com_estado():
             "conectado": dt.datetime.fromtimestamp(i["conectado"]).strftime("%d/%m/%Y %H:%M:%S") if i.get("conectado") else None}
         dias = consultas.get(e["id"]) or []
         c = copias.get(e["id"])
+        e["_visto"], e["_copia_em"] = visto, (c or {}).get("atualizada") or 0
         if c:
             try:
                 c["bytes"] = copia.tamanho(e["id"])
@@ -311,6 +314,9 @@ def _empresas_com_estado():
         e["copia"] = c
         e["consultas"] = {"hoje": next((d for d in dias if d["dia"] == hoje), None), "dias": dias,
                           "semana": sum(d["n"] for d in dias)}
+    nova = saude.versao_mais_nova(lista)
+    for e in lista:
+        e["problemas"] = saude.problemas(e, e.pop("_visto"), e.pop("_copia_em"), agora, nova)
     return lista
 
 
@@ -347,7 +353,27 @@ def api_empresas():
             return jsonify(erro=str(e)), 400
         usuarios.registrar(g.usuario["login"], "salvou empresa (TP DASH ADMIN)", eid)
         return jsonify(ok=True, id=eid)
-    return jsonify(empresas=_empresas_com_estado(), banco=_uso_banco())
+    cfg = saude.config_email()
+    return jsonify(empresas=_empresas_com_estado(), banco=_uso_banco(),
+                   alertas={"ligado": cfg["ligado"], "para": cfg["para"], "minutos": cfg["minutos"],
+                            "junto": _site_junto() is not None})
+
+
+@app.route("/api/alertas/teste", methods=["POST"])
+@exige
+def api_alertas_teste():
+    """Manda um e-mail de teste para quem recebe os avisos."""
+    cfg = saude.config_email()
+    if not cfg["ligado"]:
+        return jsonify(erro="Aviso por e-mail desligado: faltam as variáveis TPDASH_SMTP_HOST e TPDASH_ALERTA_EMAILS."), 400
+    try:
+        saude.enviar("TP DASH: teste do aviso por e-mail",
+                     f"Teste enviado por {g.usuario['login']} pelo TP DASH ADMIN. Se chegou, os avisos de agente parado "
+                     f"(mais de {cfg['minutos']} min sem contato) vão chegar aqui.", cfg)
+    except Exception as e:  # noqa: BLE001
+        return jsonify(erro=f"Não consegui enviar: {e}"), 502
+    usuarios.registrar(g.usuario["login"], "testou o aviso por e-mail", ", ".join(cfg["para"]))
+    return jsonify(ok=True, para=cfg["para"])
 
 
 @app.route("/api/empresas/<eid>/chave", methods=["POST"])
@@ -428,6 +454,21 @@ def api_usuarios():
         usuarios.registrar(g.usuario["login"], "salvou usuário (TP DASH ADMIN)", f"{d.get('login', '')} ({eid})")
         return jsonify(ok=True)
     return jsonify(usuarios=usuarios.listar_usuarios_empresas(), modulos=usuarios.MODULOS)
+
+
+def _ligar_alertas():
+    """No Render o ADMIN roda junto do site: confere os agentes logo depois de cada batimento (a cada 30 min)."""
+    site = sys.modules.get("app")
+    if site is None or not hasattr(site, "APOS_BATIMENTO"):
+        return
+    def conferir():
+        saude.verificar_alertas(usuarios, _visto_ao_vivo(), log=lambda m: app.logger.warning(m))
+    if not any(getattr(f, "__name__", "") == "conferir_alertas" for f in site.APOS_BATIMENTO):
+        conferir.__name__ = "conferir_alertas"
+        site.APOS_BATIMENTO.append(conferir)
+
+
+_ligar_alertas()
 
 
 if __name__ == "__main__":

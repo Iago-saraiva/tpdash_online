@@ -217,6 +217,9 @@ def cabecalhos_seguranca(resp):
         # de onde vieram os dados: "copia:<hora da última sincronização>", "agente" ou "misto:<hora>"
         de = int(g.get("dados_de") or 0)
         h["X-Dados"] = (f"misto:{de}" if fontes.get("agente") else f"copia:{de}") if fontes.get("copia") else "agente"
+        ag = _agente_visto_hdr() if SITE else ""
+        if ag:
+            h["X-Agente"] = ag
     h.setdefault("Content-Security-Policy", _CSP)
     h["X-Content-Type-Options"] = "nosniff"
     h["X-Frame-Options"] = "DENY"
@@ -1972,6 +1975,21 @@ def _agente_autenticado():
     return eid
 
 
+def _agente_visto_hdr():
+    """Último contato do agente da empresa em uso (epoch) para o aviso "servidor desconectado" das telas.
+    "0" = não falou com o site desde que ele foi reiniciado (e já faz mais de 3 minutos). Só memória: sem banco."""
+    try:
+        v = (_PENDENTE.get(_bid()) or {}).get("visto")
+    except Exception:  # noqa: BLE001
+        v = None
+    if v:
+        return str(int(v))
+    return "0" if (dt.datetime.now() - _INICIO_PAINEL).total_seconds() > 180 else ""
+
+
+APOS_BATIMENTO = []       # funções chamadas depois de cada batimento (ex.: avisos por e-mail do TP DASH ADMIN)
+
+
 def visto_agentes():
     """{empresa: último contato do agente} em memória (o TP DASH ADMIN usa para o "online")."""
     return {eid: p["visto"] for eid, p in list(_PENDENTE.items()) if p.get("visto")}
@@ -2009,6 +2027,11 @@ def _iniciar_batimento():
         while True:
             time.sleep(passo - (time.time() % passo) + 2)       # próxima hora "redonda" (:00, :30...)
             _gravar_batimento()
+            for fn in list(APOS_BATIMENTO):          # o banco já acordou para o batimento: aproveita a mesma ida
+                try:
+                    fn()
+                except Exception:  # noqa: BLE001
+                    app.logger.exception("Falha depois do batimento")
     threading.Thread(target=laco, daemon=True, name="batimento-agentes").start()
 
 

@@ -38,3 +38,25 @@
 .aviso-banco { padding: 10px 14px; border-radius: 12px; font-size: 14px; margin: 4px 0 2px; border: 1px solid transparent; }
 .aviso-banco.alerta { background: var(--alerta-fundo, #fff4d6); color: var(--alerta, #8a5a00); border-color: currentColor; }
 .aviso-banco.critico { background: var(--critico-fundo, #fde3e3); color: var(--critico, #a12626); border-color: currentColor; }
+/* saúde das empresas */
+.saude-contagem { display: flex; gap: 6px; flex-wrap: wrap; }
+.tag.saude-critico { background: var(--critico-fundo, #fde3e3); color: var(--critico, #a12626); }
+.saude-tudo-ok { margin: 4px 0 8px; color: var(--bom, #2e9e5b); font-weight: 500; }
+.saude-lista { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow: auto; }
+.saude-item { display: grid; grid-template-columns: 74px minmax(120px, 220px) 1fr; gap: 10px; align-items: center; padding: 8px 12px;
+  border-radius: 8px; border: 1px solid var(--borda); border-left-width: 4px; cursor: pointer; font-size: 13px; }
+.saude-item:hover { background: var(--superficie-2); }
+.saude-item.critico { border-left-color: var(--critico, #d64545); }
+.saude-item.alerta { border-left-color: var(--alerta, #c88a04); }
+.saude-item.info { border-left-color: var(--borda); }
+.saude-nivel { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .4px; }
+.saude-nivel.sn-critico { color: var(--critico, #d64545); }
+.saude-nivel.sn-alerta { color: var(--alerta, #c88a04); }
+.saude-nivel.sn-info { color: var(--texto-2); }
+.saude-texto { color: var(--texto-2); overflow-wrap: anywhere; }
+.saude-email { font-size: 12.5px; line-height: 2; }
+.saude-email .btn { margin-left: 6px; }
+.saude-ponto { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
+.saude-ponto.sp-critico { background: var(--critico, #d64545); box-shadow: 0 0 0 3px var(--critico-fundo, #fde3e3); }
+.saude-ponto.sp-alerta { background: var(--alerta, #c88a04); }
+@media (max-width: 700px) { .saude-item { grid-template-columns: 1fr; gap: 2px; } }

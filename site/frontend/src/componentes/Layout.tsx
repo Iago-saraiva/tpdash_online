@@ -1,7 +1,7 @@
 // Estrutura das telas: menu lateral, topo (empresa, período, tema...), barra inferior no celular.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { DADOS } from "../dados";
-import { api, fonteDados, painelApp, semConexao } from "../api";
+import { agenteVisto, api, fonteDados, painelApp, semConexao } from "../api";
 import { Link, PERIODOS, useNav, usePeriodo } from "../navegacao";
 import { useAvisar } from "./Avisos";
 import { JanelaInstalar, useInstalacao } from "./Instalar";
@@ -27,20 +27,55 @@ function Icone({ d }: { d: string }) {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>;
 }
 
+const VELHO_MIN = 180;          // cópia com mais de 3 horas: selo em destaque
+const AGENTE_OFF_S = 180;      // agente sem falar com o site há mais de 3 minutos: aviso no topo das telas
+
+const quando = (t: Date) => {
+  const hora = t.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  const ontem = new Date(); ontem.setDate(ontem.getDate() - 1);
+  if (new Date().toDateString() === t.toDateString()) return hora;
+  if (ontem.toDateString() === t.toDateString()) return `ontem ${hora}`;
+  return `${t.toLocaleDateString("pt-BR")} ${hora}`;
+};
+
 /** "Dados ao vivo" / "Dados de 14:32" conforme o cabeçalho X-Dados da última resposta */
 function SeloDados() {
   const [x, setX] = useState("");
   useEffect(() => fonteDados.ouvir(setX), []);
   if (!x) return <span className="dados-de" hidden />;
-  const [tipo, quando] = x.split(":");
-  if (tipo === "agente") return <span className="dados-de" title="Lidos agora do servidor da empresa">Dados ao vivo</span>;
-  const t = new Date(Number(quando) * 1000);
-  const hoje = new Date().toDateString() === t.toDateString();
-  const hora = t.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  const [tipo, seg] = x.split(":");
+  if (tipo === "agente") return <span className="dados-de vivo" title="Lidos agora do servidor da empresa">● Dados ao vivo</span>;
+  const t = new Date(Number(seg) * 1000);
+  const min = (Date.now() - t.getTime()) / 60000;
+  const velho = Number(seg) > 0 && min > VELHO_MIN;
   return (
-    <span className="dados-de" title={"Cópia do banco guardada no site, atualizada pelo agente" + (tipo === "misto" ? " (parte lida agora do servidor da empresa)" : "")}>
-      Dados de {hoje ? hora : t.toLocaleDateString("pt-BR") + " " + hora}
+    <span className={"dados-de" + (velho ? " velho" : "")}
+      title={"Cópia do banco guardada no site, atualizada pelo agente" + (tipo === "misto" ? " (parte lida agora do servidor da empresa)" : "") +
+        (velho ? ". Faz mais de 3 horas que ela não é atualizada." : "")}>
+      {velho ? "⚠ " : ""}Dados de {quando(t)}
     </span>
+  );
+}
+
+/** Aviso no topo quando o servidor da empresa (agente) parou de falar com o site */
+function AgenteDesligado() {
+  const [v, setV] = useState("");
+  const [agora, setAgora] = useState(Date.now());
+  const [fonte, setFonte] = useState("");
+  useEffect(() => agenteVisto.ouvir(setV), []);
+  useEffect(() => fonteDados.ouvir(setFonte), []);
+  useEffect(() => { const t = setInterval(() => setAgora(Date.now()), 30000); return () => clearInterval(t); }, []);
+  if (!v) return null;
+  const visto = Number(v) * 1000;
+  if (visto && (agora - visto) / 1000 <= AGENTE_OFF_S) return null;
+  const [tipo, seg] = fonte.split(":");
+  const copia = (tipo === "copia" || tipo === "misto") && Number(seg) > 0 ? quando(new Date(Number(seg) * 1000)) : "";
+  return (
+    <div className="aviso atencao agente-off" role="status">
+      <strong>Servidor da empresa sem conexão{visto ? ` desde ${quando(new Date(visto))}` : ""}.</strong>{" "}
+      {copia ? `Os números mostrados são da última cópia (${copia}) e podem estar desatualizados. ` : "Algumas telas podem não abrir. "}
+      Confira se o computador do servidor e o TP DASH Agente estão ligados.
+    </div>
   );
 }
 
@@ -200,6 +235,7 @@ export function Layout({ titulo, avisos, aoRecarregar, children }: { titulo: str
             <EscolherTema />
           </header>
           <section className="conteudo">
+            <AgenteDesligado />
             {avisos}
             {children}
           </section>

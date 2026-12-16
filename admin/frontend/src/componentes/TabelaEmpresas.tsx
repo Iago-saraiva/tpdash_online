@@ -1,5 +1,6 @@
 import { api } from "../api";
 import type { Empresa, Usuario } from "../tipos";
+import { pior } from "./Saude";
 
 interface Props {
   empresas: Empresa[];
@@ -46,7 +47,9 @@ export default function TabelaEmpresas({ empresas, usuarios, escolhida, carregad
               const f = e.filiais;
               return (
                 <tr key={e.id} className={"adm-linha" + (e.id === escolhida ? " escolhida" : "")} onClick={() => onEscolher(e.id)}>
-                  <td><strong>{e.nome}</strong><br /><span className="nota">{e.id}</span></td>
+                  <td>{(() => { const nv = pior(e); return nv && nv !== "info"
+                    ? <span className={"saude-ponto sp-" + nv} title={(e.problemas || []).map((p) => p.texto).join("\n")} /> : null; })()}
+                    <strong>{e.nome}</strong><br /><span className="nota">{e.id}</span></td>
                   <td>{e.ativa ? "Ativa" : "Desativada"}</td>
                   <td>
                     <span className={"tag " + (e.online ? "entrada" : "")}>{e.online ? "Conectado" : e.tem_chave ? "Desconectado" : "Sem chave"}</span><br />

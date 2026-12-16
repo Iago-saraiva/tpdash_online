@@ -14,6 +14,8 @@ function canal<T>() {
 export const semConexao = canal<boolean>();
 /** cabeçalho X-Dados da última resposta: "agente", "copia:<epoch>" ou "misto:<epoch>" */
 export const fonteDados = canal<string>();
+/** cabeçalho X-Agente: último contato do agente da empresa (epoch; "0" = não conectou desde o reinício do site) */
+export const agenteVisto = canal<string>();
 
 /* Se o servidor estiver reiniciando ou a rede oscilar (conexão recusada / sem resposta),
    tenta de novo algumas vezes antes de mostrar erro. */
@@ -57,6 +59,8 @@ export async function api<T = unknown>(url: string, json?: unknown, metodo?: str
   const r = await buscar(url, opcoes(json, metodo));
   const x = r.headers.get("X-Dados");
   if (x) fonteDados.avisar(x);
+  const ag = r.headers.get("X-Agente");
+  if (ag) agenteVisto.avisar(ag);
   let d: unknown = null;
   try { d = await r.json(); } catch { /* sem JSON */ }
   if (r.status === 401) {

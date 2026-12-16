@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "./api";
-import type { Aviso, Empresa, Modulos, Usuario, UsoBanco } from "./tipos";
+import type { Alertas, Aviso, Empresa, Modulos, Usuario, UsoBanco } from "./tipos";
 import Resumo from "./componentes/Resumo";
+import Saude from "./componentes/Saude";
 import TabelaEmpresas from "./componentes/TabelaEmpresas";
 import NovaEmpresa from "./componentes/NovaEmpresa";
 import FichaEmpresa from "./componentes/FichaEmpresa";
@@ -16,6 +17,7 @@ let proximoAviso = 1;
 export default function App() {
   const [empresas, setEmpresas] = useState<Empresa[]>([]);
   const [banco, setBanco] = useState<UsoBanco | null>(null);
+  const [alertas, setAlertas] = useState<Alertas | null>(null);
   const [usuarios, setUsuarios] = useState<Usuario[]>([]);
   const [modulos, setModulos] = useState<Modulos>({});
   const [escolhida, setEscolhida] = useState("");          // empresa selecionada ("" = todas)
@@ -32,11 +34,12 @@ export default function App() {
 
   const carregar = useCallback(async () => {
     const [e, u] = await Promise.all([
-      api<{ empresas: Empresa[]; banco?: UsoBanco | null }>("/api/empresas"),
+      api<{ empresas: Empresa[]; banco?: UsoBanco | null; alertas?: Alertas }>("/api/empresas"),
       api<{ usuarios: Usuario[]; modulos: Modulos }>("/api/usuarios"),
     ]);
     setEmpresas(e.empresas);
     setBanco(e.banco || null);
+    setAlertas(e.alertas || null);
     setUsuarios(u.usuarios);
     setModulos(u.modulos);
     setCarregado(true);
@@ -71,6 +74,12 @@ export default function App() {
       </p>
       {carregado && <Resumo empresas={empresas} usuarios={usuarios} banco={banco} />}
       <div className="grade">
+        {carregado && (
+          <div className="cartao c12 saude">
+            <Saude empresas={empresas} alertas={alertas} agir={agir}
+              onEscolher={(id) => { setEscolhida(id); setTimeout(() => document.getElementById("ficha")?.scrollIntoView({ behavior: "smooth" }), 50); }} />
+          </div>
+        )}
         <div className="cartao c8" style={{ alignSelf: "start" }}>
           <TabelaEmpresas
             empresas={empresas} usuarios={usuarios} escolhida={escolhida} carregado={carregado}
@@ -96,7 +105,7 @@ export default function App() {
           <NovaEmpresa agir={agir} onCriada={(id, nome, chave) => { setEscolhida(id); if (chave) setChaveNova({ nome, chave }); }} />
         </div>
         {empresa && (
-          <div className="cartao c12">
+          <div className="cartao c12" id="ficha">
             <FichaEmpresa empresa={empresa} agir={agir} />
           </div>
         )}
