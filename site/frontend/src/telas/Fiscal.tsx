@@ -1,6 +1,6 @@
 // Fiscal: notas emitidas (NF-e, NFC-e e NFS-e), situação na SEFAZ / prefeitura, pendências e detalhes da nota.
-import { useEffect, useState } from "react";
-import { opcoesGerais, type Opcoes } from "../api";
+import { useEffect, useRef, useState } from "react";
+import { baixar, opcoesGerais, type Opcoes } from "../api";
 import { DADOS } from "../dados";
 import { F, fmtData } from "../formatos";
 import { Kpis } from "../componentes/Kpis";
@@ -9,7 +9,8 @@ import { Tabela, type Celula, type DadosTabela, type Linha } from "../componente
 import { Campos, useGaveta } from "../componentes/Gaveta";
 import { useAbrirDocumento } from "../componentes/Documento";
 import { useGrade } from "../componentes/Grade";
-import { Escolha, Exportar, FormFiltros, MultiEscolha, Periodo, Texto, useDados, useFiltros } from "../componentes/Filtros";
+import { Escolha, Exportar, FormFiltros, MultiEscolha, Periodo, Texto, paraBusca, useDados, useFiltros, type Filtros } from "../componentes/Filtros";
+import { useAvisar } from "../componentes/Avisos";
 
 interface Resp {
   kpis: { qtd: number; autorizadas: number; valor_autorizado: number; canceladas: number; valor_cancelado: number; pendencias: number; rejeitadas: number; denegadas: number; digitacao: number; inutilizadas: number };
@@ -71,12 +72,58 @@ function Nota({ linha, cols }: { linha: Linha; cols: string[] }) {
       <code>{chaveLegivel(chave)}</code>
       <button className="btn pequeno" onClick={copiar}>{copiado ? "Copiada ✓" : "Copiar chave"}</button>
     </div>}
+    {!inut && <ArquivosNota idmov={v("IDMOV")} nfse={nfse} sit={sit} />}
     {!inut && DADOS.usuario?.modulos.includes("movimentos") && (
       <button className="btn" onClick={() => abrirDoc(v("IDMOV"), () => g.abrir({ titulo: tituloNota(linha, cols), corpo: <Nota linha={linha} cols={cols} /> }), "‹ Voltar para a nota")}>
         Ver os itens do documento
       </button>
     )}
   </>;
+}
+
+/** situações em que a nota tem protocolo e, portanto, DANFE */
+const COM_DANFE = ["Autorizada", "Cancelada", "Denegada"];
+
+/** botões "XML" e "DANFE" de uma nota */
+function ArquivosNota({ idmov, nfse, sit }: { idmov: unknown; nfse: boolean; sit: string }) {
+  const avisar = useAvisar();
+  const [ocupado, setOcupado] = useState("");
+  const ir = async (tipo: string) => {
+    setOcupado(tipo);
+    try { await baixar(`/api/fiscal/${nfse ? "nfse" : "nfe"}/${idmov}/${tipo}`); }
+    catch (e) { avisar((e as Error).message); } finally { setOcupado(""); }
+  };
+  const danfe = COM_DANFE.includes(sit);
+  return <div className="nota-arquivos">
+    <button className="btn" disabled={!!ocupado} onClick={() => ir("xml")}>{ocupado === "xml" ? "Baixando..." : "Baixar XML"}</button>
+    <button className="btn" disabled={!!ocupado || !danfe} onClick={() => ir("danfe")}
+      title={danfe ? "" : "A nota ainda não foi autorizada, então não tem DANFE"}>
+      {ocupado === "danfe" ? "Gerando..." : nfse ? "DANFSe (PDF)" : "DANFE (PDF)"}
+    </button>
+  </div>;
+}
+
+/** menu "Baixar notas": .zip com o XML e/ou o DANFE de todas as notas do filtro */
+function BaixarNotas({ f }: { f: Filtros }) {
+  const avisar = useAvisar();
+  const ref = useRef<HTMLDetailsElement>(null);
+  const [ocupado, setOcupado] = useState("");
+  const ir = async (conteudo: string) => {
+    if (ref.current) ref.current.open = false;
+    const p = paraBusca(f.aplicado);
+    p.set("conteudo", conteudo);
+    setOcupado(conteudo);
+    try { await baixar("/api/fiscal/lote?" + p); } catch (e) { avisar((e as Error).message); } finally { setOcupado(""); }
+  };
+  return <details className="menu-baixar" ref={ref}>
+    <summary className="btn pequeno">{ocupado ? "Preparando o .zip..." : "Baixar notas ▾"}</summary>
+    <div className="menu-baixar-lista">
+      <button disabled={!!ocupado} onClick={() => ir("xml")}>Só os XML <small>até 1.000 notas</small></button>
+      <button disabled={!!ocupado} onClick={() => ir("danfe")}>Só os DANFE em PDF <small>até 200 notas</small></button>
+      <button disabled={!!ocupado} onClick={() => ir("ambos")}>XML e DANFE <small>até 200 notas</small></button>
+      <p>Baixa as notas do filtro atual em um arquivo .zip.</p>
+    </div>
+  </details>;
 }
 
 const tituloNota = (l: Linha, cols: string[]) => `${l[cols.indexOf("MODELO")]} ${l[cols.indexOf("NUMERO")] || ""}`.trim();
@@ -147,7 +194,7 @@ export default function Fiscal() {
         </div>
         <div className="cartao c12">
           <div className="cartao-cab"><h2>Notas emitidas <span className="sub">· clique em uma nota para ver chave, protocolo e itens</span></h2>
-            <Exportar url="/api/fiscal" f={f} extra={grade.param} /></div>
+            <BaixarNotas f={f} /><Exportar url="/api/fiscal" f={f} extra={grade.param} /></div>
           <div><Tabela dados={d?.tabela || null} truncado={d?.truncado} ocultar={OCULTAR} rotulos={ROTULOS} celula={celula} grade={grade}
             onClick={(r, cols) => abrirNota(r, cols)} /></div>
         </div>

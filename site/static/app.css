@@ -1108,3 +1108,16 @@ table.dados.classif tr.mudado td { background: var(--alerta-fundo); }
 .grade-acoes { display: flex; gap: 4px; margin-left: auto; }
 .grade-acoes .btn { padding: 2px 8px; min-width: 0; }
 @media (max-width: 700px) { .grade-corpo { grid-template-columns: 1fr; } .grade-lista { max-height: none; } }
+
+/* Fiscal: XML e DANFE */
+.nota-arquivos { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 12px; }
+.menu-baixar { position: relative; display: inline-block; margin-right: 6px; }
+.menu-baixar > summary { list-style: none; cursor: pointer; }
+.menu-baixar > summary::-webkit-details-marker { display: none; }
+.menu-baixar-lista { position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; min-width: 250px; padding: 6px;
+  background: var(--solida, var(--superficie)); border: 1px solid var(--borda); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.18); }
+.menu-baixar-lista button { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; width: 100%; text-align: left;
+  padding: 8px 10px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.menu-baixar-lista button:hover:not(:disabled) { background: var(--acento-suave); }
+.menu-baixar-lista small { color: var(--texto-3, #888); font-size: 11px; }
+.menu-baixar-lista p { margin: 4px 10px 2px; font-size: 11px; color: var(--texto-3, #888); }

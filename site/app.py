@@ -21,6 +21,7 @@ import copia_leitura
 import db
 import exportar
 import layout
+import notas_xml
 import servicos
 import rb_sync
 import relatorios_rb
@@ -886,6 +887,62 @@ def api_financeiro():
 def api_fiscal():
     d = servicos.fiscal(banco(), C(), _args(), CFG["limite_linhas"])
     return _resposta("fiscal", "Notas fiscais emitidas", d, _sub_filtros())
+
+
+def _baixar_nota(conteudo, arq, mime):
+    disp = "inline" if mime == "application/pdf" and not request.args.get("baixar") else "attachment"
+    return Response(conteudo, mimetype=mime, headers={"Content-Disposition": f'{disp}; filename="{arq}"'})
+
+
+@app.route("/api/fiscal/<origem>/<int:idmov>/<tipo>")
+@exige("fiscal")
+def api_fiscal_arquivo(origem, idmov, tipo):
+    """XML ou DANFE de uma nota (origem nfe = NF-e/NFC-e, nfse = NFS-e)."""
+    if origem not in ("nfe", "nfse") or tipo not in ("xml", "danfe"):
+        abort(404)
+    notas = notas_xml.buscar(banco(), C(), origem, [idmov], _tipos())     # erro do banco: vai para o erro_banco()
+    if not notas:
+        return jsonify(erro="Nota não encontrada."), 404
+    n = notas[0]
+    if not n["xml"]:
+        return jsonify(erro="Esta nota não tem XML gravado no Puma."), 404
+    if tipo == "xml":
+        usuarios.registrar(g.usuario["login"], "baixou XML", notas_xml.nome(n, "xml"))
+        return _baixar_nota(n["xml"], notas_xml.nome(n, "xml"), "application/xml")
+    try:
+        conteudo = notas_xml.pdf(n)
+    except notas_xml.SemXml as e:
+        return jsonify(erro=str(e)), 409
+    usuarios.registrar(g.usuario["login"], "baixou DANFE", notas_xml.nome(n, "pdf"))
+    return _baixar_nota(conteudo, notas_xml.nome(n, "pdf"), "application/pdf")
+
+
+@app.route("/api/fiscal/lote")
+@exige("fiscal")
+def api_fiscal_lote():
+    """.zip com o XML e/ou o DANFE de todas as notas do filtro atual da tela Fiscal (?conteudo=xml|danfe|ambos)."""
+    conteudo = request.args.get("conteudo", "xml")
+    if conteudo not in ("xml", "danfe", "ambos"):
+        abort(404)
+    teto = notas_xml.LIMITE_XML if conteudo == "xml" else notas_xml.LIMITE_DANFE
+    d = servicos.fiscal(banco(), C(), _args(), teto)
+    t = d["tabela"]
+    i_id, i_mod = t["colunas"].index("IDMOV"), t["colunas"].index("MODELO")
+    pedidos = {"nfe": [], "nfse": []}
+    for r in t["linhas"]:
+        if r[i_id]:
+            pedidos["nfse" if r[i_mod] == "NFS-e" else "nfe"].append(int(r[i_id]))
+    if not (pedidos["nfe"] or pedidos["nfse"]):
+        return jsonify(erro="Nenhuma nota no filtro atual para baixar."), 404
+    avisos = []
+    if d["truncado"]:
+        avisos.append(f"O filtro tem mais de {teto} notas: só as {teto} mais recentes foram incluídas. "
+                      "Diminua o período para baixar o restante.")
+    notas = [n for o in ("nfe", "nfse") if pedidos[o] for n in notas_xml.buscar(banco(), C(), o, pedidos[o], _tipos())]
+    zipado = notas_xml.zipar(notas, com_xml=conteudo != "danfe", com_danfe=conteudo != "xml", avisos_extra=avisos)
+    rot = {"xml": "XML", "danfe": "DANFE", "ambos": "XML e DANFE"}[conteudo]
+    usuarios.registrar(g.usuario["login"], f"baixou {rot} em lote", f"{len(notas)} notas")
+    return _baixar_nota(zipado, f"notas_{conteudo}_{dt.date.today():%Y%m%d}.zip", "application/zip")
 
 
 @app.route("/api/clientes")
