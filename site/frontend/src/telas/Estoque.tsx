@@ -1,7 +1,7 @@
-// Estoque: saldo por produto e local, com gráficos de valor ou quantidade.
+// Estoque: saldo por produto e local, com gráficos de valor e de quantidade lado a lado.
 import { useEffect, useState } from "react";
 import { opcoesGerais, type Opcoes } from "../api";
-import { F, guardado } from "../formatos";
+import { F } from "../formatos";
 import { Kpis } from "../componentes/Kpis";
 import { Barras, type ItemBarra } from "../componentes/Graficos";
 import { Modal } from "../componentes/Gaveta";
@@ -16,32 +16,11 @@ interface Resp {
   tabela: DadosTabela; truncado: boolean;
 }
 type Modo = "valor" | "qtd";
-type Modos = { local: Modo; grupo: Modo; top: Modo };
 
 const PADRAO = { filial: "", local: "", grupo: "", busca: "", negativos: "" };
 
-function lerModos(): Modos {
-  const m: Modos = { local: "valor", grupo: "valor", top: "valor" };
-  try { Object.assign(m, JSON.parse(guardado.ler("estoque_modos") || "{}")); } catch { /* */ }
-  return m;
-}
-
-/** botões Valor / Quantidade de cada gráfico */
-function Alterna({ modo, mudar }: { modo: Modo; mudar: (m: Modo) => void }) {
-  return (
-    <div className="alterna" role="group" aria-label="Mostrar"
-      onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-      {(["valor", "qtd"] as Modo[]).map((m) => (
-        <button key={m} type="button" className={modo === m ? "ativo" : ""} aria-pressed={modo === m} onClick={() => mudar(m)}>
-          {m === "valor" ? "Valor" : "Quantidade"}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 /* produtos de maior valor: janela com quantidade e preço de venda de cada um */
-function JanelaTop({ lista, fechar }: { lista: Produto[]; fechar: () => void }) {
+function JanelaTop({ lista, fechar, titulo }: { lista: Produto[]; fechar: () => void; titulo: string }) {
   let somaVenda = 0, somaCusto = 0;
   const linhas = lista.map((p, i) => {
     const totVenda = (p.preco || 0) * (p.qtd || 0);
@@ -57,7 +36,7 @@ function JanelaTop({ lista, fechar }: { lista: Produto[]; fechar: () => void }) 
     );
   });
   return (
-    <Modal titulo="Produtos de maior valor em estoque" fechar={fechar}>
+    <Modal titulo={titulo} fechar={fechar}>
       <div className="tabela-wrap">
         <table className="dados">
           <thead><tr>
@@ -79,16 +58,18 @@ export default function Estoque() {
   const [o, setO] = useState<Opcoes | null>(null);
   useEffect(() => { opcoesGerais().then(setO).catch(() => setO({})); }, []);
   const { dados: d, carregando } = useDados<Resp>("/api/estoque", f, o !== null);
-  const [modos, setModos] = useState<Modos>(lerModos);
-  const [janela, setJanela] = useState(false);
-  const mudar = (k: keyof Modos) => (m: Modo) => {
-    const novo = { ...modos, [k]: m };
-    guardado.gravar("estoque_modos", JSON.stringify(novo));
-    setModos(novo);
-  };
+  const [janela, setJanela] = useState<Modo | null>(null);
   const opc = (m: Modo) => (m === "qtd" ? { formato: F.numero } : { formato: F.moeda, compacto: true, moeda: true });
-  const top = d ? (modos.top === "qtd" ? d.top_produtos_qtd : d.top_produtos) || [] : [];
-  const abrirTop = () => { if (top.length) setJanela(true); };
+  const topDe = (m: Modo) => (d ? (m === "qtd" ? d.top_produtos_qtd : d.top_produtos) || [] : []);
+  const abrirTop = (m: Modo) => { if (topDe(m).length) setJanela(m); };
+  const local = (x: ItemBarra) => { if (x.rotulo !== "Outros") f.aplicar({ local: x.rotulo.split(" ")[0] }); };
+  const cartaoTop = (m: Modo) => (
+    <div className="cartao c6 clicavel" tabIndex={0} role="button" title="Clique para ver quantidade e preço de venda de cada produto"
+      onClick={() => abrirTop(m)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); abrirTop(m); } }}>
+      <div className="cartao-cab"><h2>{m === "qtd" ? "Produtos com maior quantidade em estoque" : "Produtos de maior valor em estoque"} <span className="sub">· clique para detalhes</span></h2></div>
+      <div>{d && <Barras dados={topDe(m)} {...opc(m)} cor={m === "qtd" ? "var(--serie-6)" : "var(--serie-2)"} larguraRotulo={200} />}</div>
+    </div>
+  );
 
   return (
     <div className={carregando ? "carregando" : ""} style={{ display: "contents" }}>
@@ -109,28 +90,30 @@ export default function Estoque() {
       </div>
       <div className="grade">
         <div className="cartao c6">
-          <div className="cartao-cab"><h2><span className="tit-modo">{modos.local === "qtd" ? "Quantidade por local" : "Valor por local"}</span> <span className="sub">· clique para filtrar</span></h2>
-            <Alterna modo={modos.local} mudar={mudar("local")} /></div>
-          <div>{d && <Barras key={modos.local} dados={modos.local === "qtd" ? d.por_local_qtd : d.por_local} {...opc(modos.local)}
-            onClick={(x) => { if (x.rotulo !== "Outros") f.aplicar({ local: x.rotulo.split(" ")[0] }); }} />}</div>
+          <div className="cartao-cab"><h2>Valor por local <span className="sub">· clique para filtrar</span></h2></div>
+          <div>{d && <Barras dados={d.por_local} {...opc("valor")} onClick={local} />}</div>
         </div>
         <div className="cartao c6">
-          <div className="cartao-cab"><h2><span className="tit-modo">{modos.grupo === "qtd" ? "Quantidade por grupo" : "Valor por grupo"}</span></h2>
-            <Alterna modo={modos.grupo} mudar={mudar("grupo")} /></div>
-          <div>{d && <Barras key={modos.grupo} dados={modos.grupo === "qtd" ? d.por_grupo_qtd : d.por_grupo} {...opc(modos.grupo)} cor="var(--serie-3)" />}</div>
+          <div className="cartao-cab"><h2>Quantidade por local <span className="sub">· clique para filtrar</span></h2></div>
+          <div>{d && <Barras dados={d.por_local_qtd} {...opc("qtd")} cor="var(--serie-5)" onClick={local} />}</div>
         </div>
-        <div className="cartao c12 clicavel" tabIndex={0} role="button" title="Clique para ver quantidade e preço de venda de cada produto"
-          onClick={abrirTop} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); abrirTop(); } }}>
-          <div className="cartao-cab"><h2><span className="tit-modo">{modos.top === "qtd" ? "Produtos com maior quantidade em estoque" : "Produtos de maior valor em estoque"}</span> <span className="sub">· clique para ver quantidade e preço de venda</span></h2>
-            <Alterna modo={modos.top} mudar={mudar("top")} /></div>
-          <div>{d && <Barras key={modos.top} dados={top} {...opc(modos.top)} cor="var(--serie-2)" larguraRotulo={260} />}</div>
+        <div className="cartao c6">
+          <div className="cartao-cab"><h2>Valor por grupo</h2></div>
+          <div>{d && <Barras dados={d.por_grupo} {...opc("valor")} cor="var(--serie-3)" />}</div>
         </div>
+        <div className="cartao c6">
+          <div className="cartao-cab"><h2>Quantidade por grupo</h2></div>
+          <div>{d && <Barras dados={d.por_grupo_qtd} {...opc("qtd")} cor="var(--serie-4)" />}</div>
+        </div>
+        {cartaoTop("valor")}
+        {cartaoTop("qtd")}
         <div className="cartao c12">
           <div className="cartao-cab"><h2>Saldo por produto e local</h2><Exportar url="/api/estoque" f={f} /></div>
           <div><Tabela dados={d?.tabela || null} truncado={d?.truncado} /></div>
         </div>
       </div>
-      {janela && <JanelaTop lista={top} fechar={() => setJanela(false)} />}
+      {janela && <JanelaTop lista={topDe(janela)} fechar={() => setJanela(null)}
+        titulo={janela === "qtd" ? "Produtos com maior quantidade em estoque" : "Produtos de maior valor em estoque"} />}
     </div>
   );
 }
