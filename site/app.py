@@ -20,6 +20,7 @@ import copia
 import copia_leitura
 import db
 import exportar
+import envio_email
 import layout
 import notas_xml
 import servicos
@@ -508,34 +509,294 @@ def login():
                 usuarios.registrar(u["login"], "login recusado", f"sem acesso à empresa {_CFGS[escolhido]['nome_empresa']}")
                 u, erro = None, f"Você não tem acesso à empresa {_CFGS[escolhido]['nome_empresa']}."
             if u:
-                session.clear()
-                session.permanent = True
-                session["uid"] = u["id"]
-                session["banco"] = escolhido
-                session["visto"] = time.time()
-                if request.form.get("lembrar") and CFG["lembrar_dias"] > 0:
-                    session["lembrar"] = True
-                g.banco_id = escolhido
-                usuarios.registrar(u["login"], "login", " · ".join(x for x in (
-                    f"IP {ip}", _CFGS[escolhido]["nome_empresa"] if escolhido and len(_CFGS) > 1 else "") if x))
+                lembrar = bool(request.form.get("lembrar") and CFG["lembrar_dias"] > 0)
                 destino = request.args.get("proximo") or "/"
-                seguro = destino.startswith("/") and not destino.startswith("//") and "\\" not in destino
-                r = redirect(destino if seguro else "/")
-                if escolhido:
-                    r.set_cookie("painel_banco", escolhido, max_age=365 * 86400, samesite="Strict",
-                                 secure=CFG["https"] or (SITE and CFG["cookie_seguro"]), httponly=True)
-                return r
+                if u.get("totp_ativo") or DOIS_FATORES_OBRIGATORIO:
+                    # senha certa: falta o código do aplicativo autenticador (2ª etapa) ou, na primeira vez, cadastrá-lo
+                    import totp
+                    session.clear()
+                    session["pre2fa"] = {"uid": u["id"], "banco": escolhido, "lembrar": lembrar, "destino": destino,
+                                         "t": time.time(), "erros": 0}
+                    if u.get("totp_ativo"):
+                        return redirect(url_for("login_codigo"))
+                    session["pre2fa"].update(configurar=True, segredo=totp.novo_segredo())
+                    return redirect(url_for("login_configurar"))
+                return _entrar(u, escolhido, lembrar, destino)
             usuarios.registrar(login_txt or "?", "login recusado", f"IP {ip}")
             time.sleep(0.8)
             erro = erro or "Login ou senha incorretos."
     sel = request.form.get("banco") or request.cookies.get("painel_banco")
     lista = _lista_bancos(list(_CFGS)) if (not SITE and len(_CFGS) > 1) else []
     banco_sel = sel if (not SITE and sel in _CFGS) else bancos.PRINCIPAL
+    info = {"redefinida": "Senha alterada. Entre com a nova senha.",
+            "expirou": "O tempo para digitar o código acabou. Entre de novo."}.get(request.args.get("aviso", ""))
     if _react():
-        return _spa("login", "Entrar", erro=erro, empresa=CFG["nome_empresa"], lembrar=CFG["lembrar_dias"] > 0,
-                    bancos_login=lista, banco_sel=banco_sel)
+        return _spa("login", "Entrar", erro=erro, info=info, empresa=CFG["nome_empresa"], lembrar=CFG["lembrar_dias"] > 0,
+                    bancos_login=lista, banco_sel=banco_sel, esqueci=envio_email.pronto())
     return render_template("login.html", erro=erro, empresa=CFG["nome_empresa"], lembrar=CFG["lembrar_dias"] > 0,
                            bancos=lista, banco_sel=banco_sel)
+
+
+def _entrar(u, escolhido, lembrar, destino):
+    """Abre a sessão do usuário (depois da senha e, se ligada, da verificação em duas etapas)."""
+    session.clear()
+    session.permanent = True
+    session["uid"] = u["id"]
+    session["banco"] = escolhido
+    session["visto"] = time.time()
+    if lembrar:
+        session["lembrar"] = True
+    g.banco_id = escolhido
+    usuarios.registrar(u["login"], "login", " · ".join(x for x in (
+        f"IP {request.remote_addr or '?'}", _CFGS[escolhido]["nome_empresa"] if escolhido and escolhido in _CFGS and len(_CFGS) > 1 else "") if x))
+    seguro = destino.startswith("/") and not destino.startswith("//") and "\\" not in destino
+    r = redirect(destino if seguro else "/")
+    if escolhido:
+        r.set_cookie("painel_banco", escolhido, max_age=365 * 86400, samesite="Strict",
+                     secure=CFG["https"] or (SITE and CFG["cookie_seguro"]), httponly=True)
+    return r
+
+
+PRAZO_CODIGO = 300          # segundos para digitar o código depois da senha
+PRAZO_CONFIGURAR = 900      # segundos para cadastrar o celular (instalar o aplicativo leva um tempo)
+TENTATIVAS_CODIGO = 5
+# Verificação em duas etapas obrigatória para todos (TPDASH_2FA_OBRIGATORIO=0 deixa opcional, ex.: demonstração)
+DOIS_FATORES_OBRIGATORIO = os.environ.get("TPDASH_2FA_OBRIGATORIO", "1") != "0"
+
+
+@app.route("/login/codigo", methods=["GET", "POST"])
+def login_codigo():
+    """2ª etapa do login: código do aplicativo autenticador ou um código de recuperação."""
+    pre = session.get("pre2fa")
+    if pre and pre.get("configurar"):
+        return redirect(url_for("login_configurar"))
+    if not pre or time.time() - pre.get("t", 0) > PRAZO_CODIGO:
+        session.pop("pre2fa", None)
+        return redirect(url_for("login", aviso="expirou") if pre else url_for("login"))
+    erro = None
+    if request.method == "POST":
+        if request.form.get("csrf") != session.get("csrf"):
+            erro = "Formulário expirado, tente de novo."
+        else:
+            u = usuarios.obter(pre["uid"])
+            tipo = usuarios.conferir_totp(pre["uid"], request.form.get("codigo", "")) if u else None
+            if u and tipo:
+                if tipo == "recuperacao":
+                    usuarios.registrar(u["login"], "usou código de recuperação",
+                                       f"restam {usuarios.codigos_restantes(u['id'])}")
+                return _entrar(u, pre["banco"], pre["lembrar"], pre["destino"])
+            pre["erros"] = pre.get("erros", 0) + 1
+            usuarios.registrar(u["login"] if u else "?", "código de verificação errado", f"IP {request.remote_addr or '?'}")
+            time.sleep(0.8)
+            if pre["erros"] >= TENTATIVAS_CODIGO:
+                session.pop("pre2fa", None)
+                return redirect(url_for("login"))
+            session["pre2fa"] = pre
+            erro = "Código incorreto. Digite o código que aparece agora no aplicativo."
+    return _spa("codigo", "Verificação", erro=erro)
+
+
+def _pre_configurar():
+    pre = session.get("pre2fa")
+    if not pre or not pre.get("configurar"):
+        return None
+    if time.time() - pre.get("t", 0) > PRAZO_CONFIGURAR:
+        session.pop("pre2fa", None)
+        return None
+    return pre
+
+
+@app.route("/login/configurar", methods=["GET", "POST"])
+def login_configurar():
+    """Primeiro login com a verificação obrigatória: cadastra o aplicativo autenticador antes de entrar."""
+    pre = _pre_configurar()
+    if not pre:
+        if session.get("pre2fa"):                # já tem o aplicativo: vai para o código
+            return redirect(url_for("login_codigo"))
+        return redirect(url_for("login", aviso="expirou"))
+    u = usuarios.obter(pre["uid"])
+    if not u:
+        session.pop("pre2fa", None)
+        return redirect(url_for("login"))
+    if pre.get("codigos"):                   # já ativou: só falta confirmar que guardou os códigos
+        if request.method == "POST" and request.form.get("csrf") == session.get("csrf"):
+            return _entrar(u, pre["banco"], pre["lembrar"], pre["destino"])
+        return _spa("configurar", "Verificação em duas etapas", codigos=pre["codigos"])
+    erro = None
+    if request.method == "POST":
+        if request.form.get("csrf") != session.get("csrf"):
+            erro = "Formulário expirado, tente de novo."
+        else:
+            try:
+                pre["codigos"] = usuarios.ativar_totp(u["id"], pre["segredo"], request.form.get("codigo", ""))
+                session["pre2fa"] = pre
+                usuarios.registrar(u["login"], "ligou a verificação em duas etapas", "primeiro login")
+                return redirect(url_for("login_configurar"))
+            except ValueError as e:
+                pre["erros"] = pre.get("erros", 0) + 1
+                if pre["erros"] >= 10:
+                    session.pop("pre2fa", None)
+                    return redirect(url_for("login"))
+                session["pre2fa"] = pre
+                erro = str(e)
+    return _spa("configurar", "Verificação em duas etapas", erro=erro, segredo=pre["segredo"], login_usuario=u["login"])
+
+
+@app.route("/login/configurar/qr.svg")
+def login_configurar_qr():
+    import qr
+    import totp
+    pre = _pre_configurar()
+    if not pre or pre.get("codigos"):
+        abort(404)
+    u = usuarios.obter(pre["uid"])
+    r = Response(qr.svg(totp.uri(pre["segredo"], u["login"] if u else "TP DASH")), mimetype="image/svg+xml")
+    r.headers["Cache-Control"] = "no-store"
+    return r
+
+
+def _url_publica():
+    return (os.environ.get("TPDASH_URL_PUBLICA") or request.host_url).rstrip("/")
+
+
+_PEDIDOS_IP = {}             # ip -> [horários] dos pedidos de "esqueci minha senha" (limite por hora)
+
+
+def _enviar_links(lista, base):
+    """Um e-mail por endereço, com o link de cada login dele (roda em segundo plano)."""
+    por_email = {}
+    for u in lista:
+        por_email.setdefault(u["email"].lower(), []).append(u)
+    for email, us in por_email.items():
+        linhas = [f"Olá, {us[0]['nome']}.", "",
+                  "Recebemos um pedido para criar uma nova senha no TP DASH. Use o link abaixo (vale por 30 minutos e uma vez só):", ""]
+        for u in us:
+            token = usuarios.criar_token_senha(u["id"])
+            linhas += [f"Login {u['login']}:", f"{base}/redefinir/{token}", ""]
+        linhas += ["Se não foi você que pediu, ignore este e-mail: sua senha continua a mesma.", "", "TP DASH"]
+        try:
+            envio_email.enviar("TP DASH: criar uma nova senha", "\n".join(linhas), [us[0]["email"]])
+            for u in us:
+                usuarios.registrar(u["login"], "pediu nova senha", "link enviado por e-mail")
+        except Exception as e:  # noqa: BLE001 - o usuário já viu a mensagem padrão; fica no histórico
+            app.logger.warning("Esqueci minha senha: e-mail não enviado: %s", e)
+            for u in us:
+                usuarios.registrar(u["login"], "pediu nova senha", f"e-mail NÃO enviado: {str(e)[:150]}")
+
+
+@app.route("/esqueci", methods=["GET", "POST"])
+def esqueci():
+    if not envio_email.pronto():
+        return _spa("esqueci", "Esqueci minha senha", sem_envio=True)
+    enviado, erro = False, None
+    if request.method == "POST":
+        if request.form.get("csrf") != session.get("csrf"):
+            erro = "Formulário expirado, tente de novo."
+        else:
+            ip = request.remote_addr or "?"
+            agora = time.time()
+            recentes = [t for t in _PEDIDOS_IP.get(ip, []) if agora - t < 3600]
+            if len(recentes) >= 10:
+                erro = "Muitos pedidos seguidos. Tente de novo daqui a uma hora."
+            else:
+                _PEDIDOS_IP[ip] = recentes + [agora]
+                lista = [u for u in usuarios.para_recuperar(request.form.get("texto", ""))
+                         if usuarios.pedidos_recentes(u["id"]) < 3]
+                if lista:
+                    threading.Thread(target=_enviar_links, args=(lista, _url_publica()), daemon=True).start()
+                enviado = True       # mesma resposta exista o usuário ou não
+    return _spa("esqueci", "Esqueci minha senha", enviado=enviado, erro=erro)
+
+
+@app.route("/redefinir/<token>", methods=["GET", "POST"])
+def redefinir(token):
+    u = usuarios.token_senha(token)
+    if not u:
+        return _spa("redefinir", "Nova senha", invalido=True)
+    erro = None
+    if request.method == "POST":
+        if request.form.get("csrf") != session.get("csrf"):
+            erro = "Formulário expirado, tente de novo."
+        elif request.form.get("nova") != request.form.get("confirma"):
+            erro = "A confirmação não confere com a nova senha."
+        else:
+            try:
+                usuarios.redefinir_senha(token, request.form.get("nova", ""))
+                usuarios.registrar(u["login"], "criou nova senha pelo link do e-mail", f"IP {request.remote_addr or '?'}")
+                session.clear()
+                return redirect(url_for("login", aviso="redefinida"))
+            except ValueError as e:
+                erro = str(e)
+    return _spa("redefinir", "Nova senha", erro=erro, login_usuario=u["login"])
+
+
+# ---- Minha conta: e-mail e verificação em duas etapas do próprio usuário
+@app.route("/api/conta")
+@exige()
+def api_conta():
+    return jsonify(**usuarios.minha_conta(g.usuario["id"]), envio=envio_email.pronto(),
+                   restantes=usuarios.codigos_restantes(g.usuario["id"]), obrigatorio=DOIS_FATORES_OBRIGATORIO)
+
+
+@app.route("/api/conta/email", methods=["POST"])
+@exige()
+def api_conta_email():
+    d = request.get_json(silent=True) or {}
+    try:
+        email = usuarios.definir_email(g.usuario["id"], d.get("senha", ""), d.get("email", ""))
+    except ValueError as e:
+        return jsonify(erro=str(e)), 400
+    usuarios.registrar(g.usuario["login"], "alterou o próprio e-mail", email or "(apagado)")
+    return jsonify(ok=True, email=email or "")
+
+
+@app.route("/api/conta/2fa/iniciar", methods=["POST"])
+@exige()
+def api_conta_2fa_iniciar():
+    import totp
+    session["totp_novo"] = totp.novo_segredo()
+    return jsonify(segredo=session["totp_novo"])
+
+
+@app.route("/api/conta/2fa/qr.svg")
+@exige()
+def api_conta_2fa_qr():
+    import qr
+    import totp
+    segredo = session.get("totp_novo")
+    if not segredo:
+        abort(404)
+    r = Response(qr.svg(totp.uri(segredo, g.usuario["login"])), mimetype="image/svg+xml")
+    r.headers["Cache-Control"] = "no-store"
+    return r
+
+
+@app.route("/api/conta/2fa/ativar", methods=["POST"])
+@exige()
+def api_conta_2fa_ativar():
+    segredo = session.get("totp_novo")
+    if not segredo:
+        return jsonify(erro="Comece de novo: clique em Ativar."), 400
+    try:
+        codigos = usuarios.ativar_totp(g.usuario["id"], segredo, (request.get_json(silent=True) or {}).get("codigo", ""))
+    except ValueError as e:
+        return jsonify(erro=str(e)), 400
+    session.pop("totp_novo", None)
+    usuarios.registrar(g.usuario["login"], "ligou a verificação em duas etapas")
+    return jsonify(ok=True, codigos=codigos)
+
+
+@app.route("/api/conta/2fa/desativar", methods=["POST"])
+@exige()
+def api_conta_2fa_desativar():
+    if DOIS_FATORES_OBRIGATORIO:
+        return jsonify(erro="A verificação em duas etapas é obrigatória neste TP DASH."), 400
+    try:
+        usuarios.desativar_totp(g.usuario["id"], (request.get_json(silent=True) or {}).get("senha", ""))
+    except ValueError as e:
+        return jsonify(erro=str(e)), 400
+    usuarios.registrar(g.usuario["login"], "desligou a verificação em duas etapas")
+    return jsonify(ok=True)
 
 
 @app.route("/sair")
@@ -599,11 +860,14 @@ def _react():
     return os.environ.get("TPDASH_REACT", "1") != "0" and _arquivo_react() is not None
 
 
+_TELAS_SEM_MENU = ("login", "trocar_senha", "codigo", "configurar", "esqueci", "redefinir")
+
+
 def _spa(tela, titulo, **dados):
     """Página do React: os dados iniciais vão num <script type="application/json"> e o React monta a tela."""
     u = g.get("usuario")
     d = {"tela": tela, "titulo": titulo, "csrf": _token(), "modo": "", "empresa": CFG["nome_empresa"]}
-    if u and tela not in ("login", "trocar_senha"):
+    if u and tela not in _TELAS_SEM_MENU:
         d.update(
             empresa=C()["nome_empresa"], modo=C()["modo"],
             usuario={"nome": u["nome"], "admin": bool(u.get("admin")), "modulos": list(u["modulos"])},
@@ -613,7 +877,7 @@ def _spa(tela, titulo, **dados):
             bancos=_lista_bancos(_bancos_usuario(u)), banco_atual=_bid(),
         )
     d.update(dados)
-    chat = bool(u and "chat" in u["modulos"] and tela not in ("login", "trocar_senha"))
+    chat = bool(u and "chat" in u["modulos"] and tela not in _TELAS_SEM_MENU)
     return render_template("spa.html", dados=d, js=_arquivo_react(), chat=chat)
 
 

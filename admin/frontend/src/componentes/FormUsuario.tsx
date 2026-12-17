@@ -16,6 +16,8 @@ export default function FormUsuario({ usuario: u, empresas, modulos, empresaPadr
   const [login, setLogin] = useState(u?.login || "");
   const [nome, setNome] = useState(u?.nome || "");
   const [senha, setSenha] = useState("");
+  const [email, setEmail] = useState(u?.email || "");
+  const [desligar2fa, setDesligar2fa] = useState(false);
   const [admin, setAdmin] = useState(!!u?.admin);
   const [ativo, setAtivo] = useState(u ? !!u.ativo : true);
   const [mods, setMods] = useState<string[]>(u ? u.modulos : ["inicio"]);
@@ -29,6 +31,7 @@ export default function FormUsuario({ usuario: u, empresas, modulos, empresaPadr
     ev.preventDefault();
     const ok = await agir(() => api("/api/usuarios", {
       id: u?.id ?? null, empresa, login: login.trim(), nome: nome.trim(), senha, admin, ativo, modulos: mods,
+      email: email.trim(), desligar_2fa: desligar2fa,
     }), `Usuário ${login.trim()} salvo na empresa ${nomeEmp}.`);
     if (ok) onFechar();
   };
@@ -47,10 +50,14 @@ export default function FormUsuario({ usuario: u, empresas, modulos, empresaPadr
         <label>Senha<input className="campo" type="password" autoComplete="new-password" value={senha} required={!u}
           placeholder={u ? "Vazio mantém a senha; preenchida, ele troca na próxima entrada" : "Senha inicial"}
           onChange={(e) => setSenha(e.target.value)} /></label>
+        <label>E-mail<input className="campo" type="email" maxLength={120} value={email} placeholder="para o Esqueci minha senha"
+          onChange={(e) => setEmail(e.target.value)} /></label>
       </div>
       <div style={{ display: "flex", gap: 18, flexWrap: "wrap" }}>
         <label className="check"><input type="checkbox" checked={admin} onChange={(e) => setAdmin(e.target.checked)} /> Administrador da empresa</label>
         <label className="check"><input type="checkbox" checked={ativo} onChange={(e) => setAtivo(e.target.checked)} /> Ativo</label>
+        {u?.totp_ativo && <label className="check"><input type="checkbox" checked={desligar2fa} onChange={(e) => setDesligar2fa(e.target.checked)} />
+          Refazer a verificação em duas etapas (perdeu o celular: no próximo login ele cadastra de novo)</label>}
       </div>
       <div>
         <div className="gtick" style={{ fontSize: 12, marginBottom: 6 }}>Módulos liberados (o administrador vê todos)</div>

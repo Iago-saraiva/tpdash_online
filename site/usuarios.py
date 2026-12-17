@@ -76,9 +76,14 @@ def iniciar(site=False):
         """)
         cols = {r[1] for r in con.execute("PRAGMA table_info(usuarios)")}
         # permissões finas (versões novas): relatórios escolhidos e tipos de movimento liberados (JSON; vazio = todos)
-        for c in ("relatorios", "tipos_mov", "falhas_login", "bloqueado_ate", "bancos"):
+        for c in ("relatorios", "tipos_mov", "falhas_login", "bloqueado_ate", "bancos",
+                  "email", "totp_segredo", "totp_ativo", "totp_recup", "totp_passo"):
             if c not in cols:
-                con.execute(f"ALTER TABLE usuarios ADD COLUMN {c} " + ("INTEGER DEFAULT 0" if c == "falhas_login" else "TEXT"))
+                con.execute(f"ALTER TABLE usuarios ADD COLUMN {c} " +
+                            ("INTEGER DEFAULT 0" if c in ("falhas_login", "totp_ativo") else "INTEGER" if c == "totp_passo" else "TEXT"))
+        # "esqueci minha senha": links de uso único (só o hash do link fica gravado)
+        con.execute("""CREATE TABLE IF NOT EXISTS senha_tokens (
+            hash TEXT PRIMARY KEY, uid INTEGER NOT NULL, expira REAL NOT NULL, usado INTEGER NOT NULL DEFAULT 0, criado REAL)""")
         # TP DASH online: empresas (clientes), a empresa de cada usuário e o super administrador (Tecnoplan)
         con.execute("""CREATE TABLE IF NOT EXISTS empresas (
             id TEXT PRIMARY KEY, nome TEXT NOT NULL, chave_hash TEXT, ativa INTEGER NOT NULL DEFAULT 1, criada TEXT)""")
@@ -110,6 +115,10 @@ def _dict(r):
     d["super"] = bool(d.get("super"))
     d.pop("falhas_login", None)
     d.pop("bloqueado_ate", None)
+    for c in ("totp_segredo", "totp_recup", "totp_passo"):
+        d.pop(c, None)
+    d["totp_ativo"] = bool(d.get("totp_ativo"))
+    d["email"] = d.get("email") or ""
     if d.get("admin"):
         d["modulos"] = list(MODULOS)
         d["relatorios"] = None
@@ -194,6 +203,7 @@ def salvar(dados, uid=None, empresa=None):
     else:
         bancos_v = None
     bancos_txt = json.dumps(bancos_v) if bancos_v and not admin else None
+    email = limpar_email(dados.get("email"))
     with _con() as con:
         if uid and empresa is not None:
             dono = con.execute("SELECT empresa_id FROM usuarios WHERE id=?", (uid,)).fetchone()
@@ -202,6 +212,10 @@ def salvar(dados, uid=None, empresa=None):
         if uid:
             con.execute("UPDATE usuarios SET login=?, nome=?, admin=?, modulos=?, ativo=?, relatorios=?, tipos_mov=?, bancos=? WHERE id=?",
                         (login, nome, admin, modulos, ativo, rel_txt, tipos_txt, bancos_txt, uid))
+            if "email" in dados:
+                con.execute("UPDATE usuarios SET email=? WHERE id=?", (email, uid))
+            if dados.get("desligar_2fa"):
+                _desligar_totp(con, uid)
             if dados.get("senha"):
                 con.execute("UPDATE usuarios SET senha_hash=?, trocar_senha=1 WHERE id=?",
                             (generate_password_hash(dados["senha"]), uid))
@@ -210,9 +224,9 @@ def salvar(dados, uid=None, empresa=None):
                 raise ValueError("Informe uma senha inicial.")
             try:
                 con.execute(
-                    "INSERT INTO usuarios (login, nome, senha_hash, admin, modulos, ativo, trocar_senha, relatorios, tipos_mov, bancos, empresa_id) "
-                    "VALUES (?,?,?,?,?,?,1,?,?,?,?)",
-                    (login, nome, generate_password_hash(dados["senha"]), admin, modulos, ativo, rel_txt, tipos_txt, bancos_txt, empresa))
+                    "INSERT INTO usuarios (login, nome, senha_hash, admin, modulos, ativo, trocar_senha, relatorios, tipos_mov, bancos, empresa_id, email) "
+                    "VALUES (?,?,?,?,?,?,1,?,?,?,?,?)",
+                    (login, nome, generate_password_hash(dados["senha"]), admin, modulos, ativo, rel_txt, tipos_txt, bancos_txt, empresa, email))
             except sqlite3.IntegrityError:
                 raise ValueError("Já existe um usuário com esse login.")
         admins = con.execute("SELECT COUNT(*) FROM usuarios WHERE admin=1 AND ativo=1").fetchone()[0]
@@ -231,6 +245,150 @@ def trocar_senha(uid, atual, nova):
         if not r or not check_password_hash(r["senha_hash"], atual):
             raise ValueError("Senha atual incorreta.")
         con.execute("UPDATE usuarios SET senha_hash=?, trocar_senha=0 WHERE id=?", (generate_password_hash(nova), uid))
+
+
+# ------------------------------------------------------------ e-mail, "esqueci minha senha" e verificação em duas etapas
+def limpar_email(v):
+    import re
+    e = (v or "").strip()
+    if not e:
+        return None
+    if len(e) > 120 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", e):
+        raise ValueError("E-mail inválido.")
+    return e
+
+
+def minha_conta(uid):
+    u = obter(uid)
+    return {"login": u["login"], "nome": u["nome"], "email": u["email"], "totp_ativo": u["totp_ativo"]} if u else None
+
+
+def _conferir_senha(con, uid, senha):
+    r = con.execute("SELECT senha_hash FROM usuarios WHERE id=? AND ativo=1", (uid,)).fetchone()
+    if not r or not check_password_hash(r["senha_hash"], senha or ""):
+        raise ValueError("Senha atual incorreta.")
+
+
+def definir_email(uid, senha, email):
+    email = limpar_email(email)
+    with _con() as con:
+        _conferir_senha(con, uid, senha)
+        con.execute("UPDATE usuarios SET email=? WHERE id=?", (email, uid))
+    return email
+
+
+def para_recuperar(texto):
+    """Usuários ativos que pediram nova senha pelo login ou pelo e-mail (só os que têm e-mail)."""
+    t = (texto or "").strip()[:120]
+    if not t:
+        return []
+    with _con() as con:
+        rs = con.execute("SELECT * FROM usuarios WHERE ativo=1 AND email IS NOT NULL AND email <> '' "
+                         "AND (lower(login)=lower(?) OR lower(email)=lower(?))", (t, t)).fetchall()
+    return [{"id": r["id"], "login": r["login"], "nome": r["nome"], "email": r["email"]} for r in rs]
+
+
+def _hash_token(token):
+    import hashlib
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def criar_token_senha(uid, minutos=30):
+    import secrets
+    token = secrets.token_urlsafe(32)
+    agora = time.time()
+    with _con() as con:
+        con.execute("DELETE FROM senha_tokens WHERE expira < ?", (agora - 86400,))
+        con.execute("INSERT INTO senha_tokens (hash, uid, expira, usado, criado) VALUES (?,?,?,0,?)",
+                    (_hash_token(token), uid, agora + minutos * 60, agora))
+    return token
+
+
+def pedidos_recentes(uid, segundos=3600):
+    with _con() as con:
+        return con.execute("SELECT COUNT(*) FROM senha_tokens WHERE uid=? AND criado > ?", (uid, time.time() - segundos)).fetchone()[0]
+
+
+def token_senha(token):
+    """Usuário dono de um link válido (não usado e dentro do prazo), ou None."""
+    if not token or len(token) > 100:
+        return None
+    with _con() as con:
+        r = con.execute("SELECT uid FROM senha_tokens WHERE hash=? AND usado=0 AND expira > ?",
+                        (_hash_token(token), time.time())).fetchone()
+        if not r:
+            return None
+        u = con.execute("SELECT id, login, nome FROM usuarios WHERE id=? AND ativo=1", (r["uid"],)).fetchone()
+    return dict(u) if u else None
+
+
+def redefinir_senha(token, nova):
+    if len(nova or "") < 6:
+        raise ValueError("A nova senha precisa ter pelo menos 6 caracteres.")
+    u = token_senha(token)
+    if not u:
+        raise ValueError("Este link não vale mais. Peça um novo em \"Esqueci minha senha\".")
+    with _con() as con:
+        con.execute("UPDATE usuarios SET senha_hash=?, trocar_senha=0, falhas_login=0, bloqueado_ate=NULL WHERE id=?",
+                    (generate_password_hash(nova), u["id"]))
+        con.execute("UPDATE senha_tokens SET usado=1 WHERE uid=?", (u["id"],))     # os outros links dele também caem
+    return u
+
+
+def totp_ativo(uid):
+    with _con() as con:
+        r = con.execute("SELECT totp_ativo FROM usuarios WHERE id=?", (uid,)).fetchone()
+    return bool(r and r["totp_ativo"])
+
+
+def ativar_totp(uid, segredo, codigo):
+    """Confere o primeiro código do aplicativo e liga a verificação. Devolve os códigos de recuperação (mostrados uma vez)."""
+    import totp
+    passo = totp.verificar(segredo, codigo)
+    if passo is None:
+        raise ValueError("Código incorreto. Confira se o relógio do celular está certo e digite o código que aparece agora.")
+    codigos = totp.codigos_recuperacao()
+    with _con() as con:
+        con.execute("UPDATE usuarios SET totp_segredo=?, totp_ativo=1, totp_recup=?, totp_passo=? WHERE id=?",
+                    (segredo, json.dumps([totp.hash_recuperacao(c) for c in codigos]), passo, uid))
+    return codigos
+
+
+def conferir_totp(uid, codigo):
+    """Código do aplicativo ou de recuperação (este some depois de usado). Devolve "app", "recuperacao" ou None."""
+    import totp
+    with _con() as con:
+        r = con.execute("SELECT totp_segredo, totp_recup, totp_passo FROM usuarios WHERE id=? AND ativo=1 AND totp_ativo=1",
+                        (uid,)).fetchone()
+        if not r:
+            return None
+        passo = totp.verificar(r["totp_segredo"], codigo, r["totp_passo"])
+        if passo is not None:
+            con.execute("UPDATE usuarios SET totp_passo=? WHERE id=?", (passo, uid))
+            return "app"
+        h = totp.hash_recuperacao(str(codigo or ""))
+        lista = _json(r["totp_recup"]) or []
+        if h in lista:
+            lista.remove(h)
+            con.execute("UPDATE usuarios SET totp_recup=? WHERE id=?", (json.dumps(lista), uid))
+            return "recuperacao"
+    return None
+
+
+def codigos_restantes(uid):
+    with _con() as con:
+        r = con.execute("SELECT totp_recup FROM usuarios WHERE id=?", (uid,)).fetchone()
+    return len(_json(r["totp_recup"]) or []) if r else 0
+
+
+def _desligar_totp(con, uid):
+    con.execute("UPDATE usuarios SET totp_segredo=NULL, totp_ativo=0, totp_recup=NULL, totp_passo=NULL WHERE id=?", (uid,))
+
+
+def desativar_totp(uid, senha):
+    with _con() as con:
+        _conferir_senha(con, uid, senha)
+        _desligar_totp(con, uid)
 
 
 def registrar(usuario, acao, detalhe=""):
@@ -463,6 +621,7 @@ def salvar_usuario_admin(dados, uid=None):
     admin = 1 if dados.get("admin") else 0
     ativo = 0 if dados.get("ativo") is False else 1
     modulos = ",".join(m for m in dados.get("modulos") or [] if m in MODULOS) or "inicio"
+    email = limpar_email(dados.get("email"))
     with _con() as con:
         if uid:
             r = con.execute("SELECT empresa_id, COALESCE(super, 0) AS super FROM usuarios WHERE id = ?", (uid,)).fetchone()
@@ -471,10 +630,14 @@ def salvar_usuario_admin(dados, uid=None):
             try:
                 con.execute("UPDATE usuarios SET login=?, nome=?, admin=?, modulos=?, ativo=?, empresa_id=? WHERE id=?",
                             (login, nome, admin, modulos, ativo, eid, uid))
+                if "email" in dados:
+                    con.execute("UPDATE usuarios SET email=? WHERE id=?", (email, uid))
             except sqlite3.IntegrityError:
                 raise ValueError("Já existe um usuário com esse login.")
             if r["empresa_id"] != eid:
                 con.execute("UPDATE usuarios SET relatorios=NULL, tipos_mov=NULL, bancos=NULL WHERE id=?", (uid,))
+            if dados.get("desligar_2fa"):
+                _desligar_totp(con, uid)
             if dados.get("senha"):
                 con.execute("UPDATE usuarios SET senha_hash=?, trocar_senha=1, falhas_login=0, bloqueado_ate=NULL WHERE id=?",
                             (generate_password_hash(dados["senha"]), uid))
@@ -482,9 +645,9 @@ def salvar_usuario_admin(dados, uid=None):
             if not dados.get("senha"):
                 raise ValueError("Informe uma senha inicial.")
             try:
-                con.execute("INSERT INTO usuarios (login, nome, senha_hash, admin, modulos, ativo, trocar_senha, empresa_id) "
-                            "VALUES (?,?,?,?,?,?,1,?)",
-                            (login, nome, generate_password_hash(dados["senha"]), admin, modulos, ativo, eid))
+                con.execute("INSERT INTO usuarios (login, nome, senha_hash, admin, modulos, ativo, trocar_senha, empresa_id, email) "
+                            "VALUES (?,?,?,?,?,?,1,?,?)",
+                            (login, nome, generate_password_hash(dados["senha"]), admin, modulos, ativo, eid, email))
             except sqlite3.IntegrityError:
                 raise ValueError("Já existe um usuário com esse login.")
     return eid

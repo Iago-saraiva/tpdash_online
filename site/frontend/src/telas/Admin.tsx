@@ -7,6 +7,7 @@ import { Tabela, type DadosTabela } from "../componentes/Tabela";
 
 interface Usuario {
   id: number; login: string; nome: string; admin: boolean; ativo: boolean; modulos: string[]; trocar_senha?: boolean; ultimo_acesso?: string;
+  email?: string; totp_ativo?: boolean;
   relatorios: { pastas: string[]; ids: string[] } | null; tipos_mov: string[]; bancos: string[] | null;
 }
 interface RespUsuarios { modulos: Record<string, string>; usuarios: Usuario[]; acessos: { quando: string; usuario: string; acao: string; detalhe: string }[] }
@@ -60,10 +61,12 @@ function Seletor({ grupos, rotuloGrupo, valor, mudar, placeholder }: { grupos: G
 
 interface Form {
   id: number | null; login: string; nome: string; senha: string; admin: boolean; ativo: boolean; modulos: string[];
+  email: string; totp: boolean; desligar2fa: boolean;
   bancosModo: string; bancos: string[]; relModo: string; rel: Sel; tiposModo: string; tipos: Sel; empresaSite: string;
 }
 const vazio = (empresa: string): Form => ({
   id: null, login: "", nome: "", senha: "", admin: false, ativo: true, modulos: [], bancosModo: "todos", bancos: [],
+  email: "", totp: false, desligar2fa: false,
   relModo: "todos", rel: { grupos: [], itens: [] }, tiposModo: "todos", tipos: { grupos: [], itens: [] }, empresaSite: empresa,
 });
 
@@ -183,6 +186,7 @@ export default function Admin() {
     const rel = u && u.relatorios, tip = (u && u.tipos_mov) || [];
     setF({
       id: u ? u.id : null, login: u ? u.login : "", nome: u ? u.nome : "", senha: "", admin: !!(u && u.admin), ativo: !u || !!u.ativo,
+      email: (u && u.email) || "", totp: !!(u && u.totp_ativo), desligar2fa: false,
       modulos: u ? [...u.modulos] : [], bancosModo: u && u.bancos ? "escolher" : "todos", bancos: (u && u.bancos) || [],
       relModo: rel ? "escolher" : "todos", rel: { grupos: rel ? rel.pastas : [], itens: rel ? rel.ids : [] },
       tiposModo: tip.length ? "escolher" : "todos", tipos: { grupos: tip.filter((x) => x.endsWith("*")), itens: tip.filter((x) => !x.endsWith("*")) },
@@ -195,6 +199,7 @@ export default function Admin() {
     e.preventDefault();
     const d: Record<string, unknown> = {
       id: f.id, login: f.login, nome: f.nome, senha: f.senha, admin: f.admin, ativo: f.ativo, modulos: f.modulos,
+      email: f.email, desligar_2fa: f.desligar2fa,
       relatorios: f.relModo === "escolher" ? { pastas: f.rel.grupos, ids: f.rel.itens } : null,
       tipos_mov: f.tiposModo === "escolher" ? [...f.tipos.grupos, ...f.tipos.itens] : [],
       bancos: listaBancos.length > 1 && f.bancosModo === "escolher" ? f.bancos : null,
@@ -211,7 +216,7 @@ export default function Admin() {
   }
 
   const modulos = dados?.modulos || {};
-  const cols = ["id", "login", "nome", "admin", "modulos", ...(listaBancos.length > 1 ? ["bancos"] : []), "relatorios", "tipos_mov", "ativo", "trocar_senha", "ultimo_acesso"];
+  const cols = ["id", "login", "nome", "admin", "modulos", ...(listaBancos.length > 1 ? ["bancos"] : []), "relatorios", "tipos_mov", "ativo", "totp_ativo", "trocar_senha", "ultimo_acesso"];
   const nomeBanco = (id: string) => (listaBancos.find((b) => b.id === id) || { nome: id }).nome;
   const tabUsuarios: DadosTabela | null = dados && {
     colunas: cols,
@@ -220,7 +225,8 @@ export default function Admin() {
       c === "modulos" ? u.modulos.map((m) => modulos[m]).join(", ") :
       c === "relatorios" ? (u.relatorios ? `${u.relatorios.pastas.length} pasta(s), ${u.relatorios.ids.length} relatório(s)` : "Todos") :
       c === "tipos_mov" ? (u.tipos_mov.length ? u.tipos_mov.join(", ") : "Todos") :
-      c === "bancos" ? (u.bancos ? u.bancos.map(nomeBanco).join(", ") : "Todas") : (u as unknown as Record<string, unknown>)[c])),
+      c === "bancos" ? (u.bancos ? u.bancos.map(nomeBanco).join(", ") : "Todas") :
+      c === "totp_ativo" ? (u.totp_ativo ? "Ligada" : "") : (u as unknown as Record<string, unknown>)[c])),
   };
   const tabAcessos: DadosTabela | null = dados && { colunas: ["quando", "usuario", "acao", "detalhe"], linhas: dados.acessos.map((a) => [a.quando, a.usuario, a.acao, a.detalhe]) };
 
@@ -245,7 +251,7 @@ export default function Admin() {
     <div className="grade">
       <div className="cartao c7" style={{ alignSelf: "start" }}>
         <div className="cartao-cab"><h2>Usuários <span className="sub">· clique para editar</span></h2><button className="btn pequeno primario" onClick={() => editar(null)}>Novo usuário</button></div>
-        <Tabela dados={tabUsuarios} ocultar={["id", "trocar_senha"]} rotulos={{ relatorios: "Relatórios", tipos_mov: "Tipos mov.", bancos: "Empresas" }}
+        <Tabela dados={tabUsuarios} ocultar={["id", "trocar_senha"]} rotulos={{ relatorios: "Relatórios", tipos_mov: "Tipos mov.", bancos: "Empresas", totp_ativo: "2 etapas" }}
           onClick={(r) => editar(dados!.usuarios.find((u) => u.id === r[0]) || null)} />
       </div>
       <div className="cartao c5">
@@ -256,7 +262,11 @@ export default function Admin() {
             <label>Nome<input name="nome" className="campo" required value={f.nome} onChange={(e) => mudar({ nome: e.target.value })} /></label>
             <label>Senha<input name="senha" type="password" className="campo" autoComplete="new-password"
               placeholder={f.id ? "Deixe vazio para manter a senha" : "Senha inicial"} value={f.senha} onChange={(e) => mudar({ senha: e.target.value })} /></label>
+            <label>E-mail<input name="email" type="email" className="campo" maxLength={120} placeholder="para o Esqueci minha senha"
+              value={f.email} onChange={(e) => mudar({ email: e.target.value })} /></label>
           </div>
+          {f.id && f.totp && <label className="check"><input type="checkbox" checked={f.desligar2fa} onChange={(e) => mudar({ desligar2fa: e.target.checked })} />
+            Refazer a verificação em duas etapas (perdeu o celular e os códigos: no próximo login ele cadastra o celular de novo)</label>}
           <div><div className="gtick" style={{ fontSize: 12, marginBottom: 6 }}>Módulos liberados</div>
             <div className="form-grade" style={{ gridTemplateColumns: "repeat(2,1fr)", gap: 6 }}>
               {Object.entries(modulos).map(([k, v]) => (

@@ -18,7 +18,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
   <script type="module" src="{{ url_for('static', filename=js) }}"></script>
 </head>
-<body{% if dados.tela in ('login', 'trocar_senha') %} class="login-pag"{% endif %}>
+<body{% if dados.tela in ('login', 'trocar_senha', 'codigo', 'configurar', 'esqueci', 'redefinir') %} class="login-pag"{% endif %}>
 <div id="raiz"></div>
 <script type="application/json" id="tpdash-dados">{{ dados|tojson }}</script>
 <noscript><p style="padding:24px">O TP DASH precisa do JavaScript ligado no navegador.</p></noscript>

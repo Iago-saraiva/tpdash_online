@@ -1121,3 +1121,21 @@ table.dados.classif tr.mudado td { background: var(--alerta-fundo); }
 .menu-baixar-lista button:hover:not(:disabled) { background: var(--acento-suave); }
 .menu-baixar-lista small { color: var(--texto-3, #888); font-size: 11px; }
 .menu-baixar-lista p { margin: 4px 10px 2px; font-size: 11px; color: var(--texto-3, #888); }
+
+/* Minha conta (e-mail e verificação em duas etapas) */
+.minha-conta { width: min(560px, 100%); }
+.minha-conta .conta-quem { margin: 0 0 10px; }
+.conta-sec { border-top: 1px solid var(--borda); padding: 12px 0 4px; display: flex; flex-direction: column; gap: 8px; }
+.conta-sec h3 { margin: 0; font-size: 14px; }
+.conta-sec p { margin: 0; }
+.conta-linha { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.conta-linha .campo { flex: 1 1 160px; min-width: 0; }
+.conta-passos { margin: 0; padding-left: 20px; font-size: 13px; }
+.conta-qr { background: #fff; padding: 8px; border-radius: 8px; align-self: flex-start; }
+.conta-chave { font-size: 12px; overflow-wrap: anywhere; }
+.conta-codigos { display: grid; grid-template-columns: repeat(2, max-content); gap: 6px 18px; font-size: 15px; }
+.campo-codigo { letter-spacing: 4px; font-variant-numeric: tabular-nums; text-align: center; max-width: 160px; }
+.login-box .campo-codigo { max-width: none; font-size: 20px; }
+.login-box.configurar-2fa { width: min(440px, 100%); }
+.login-box .conta-qr { align-self: center; }
+.login-box .conta-codigos { justify-content: center; }

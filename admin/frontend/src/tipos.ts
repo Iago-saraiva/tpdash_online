@@ -58,6 +58,8 @@ export interface Usuario {
   ultimo_acesso: string | null;
   trocar_senha: number | boolean;
   super: boolean;
+  email?: string;
+  totp_ativo?: boolean;
 }
 
 export type Modulos = Record<string, string>;

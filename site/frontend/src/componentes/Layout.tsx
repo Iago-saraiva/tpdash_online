@@ -5,6 +5,7 @@ import { agenteVisto, api, fonteDados, painelApp, semConexao } from "../api";
 import { Link, PERIODOS, useNav, usePeriodo } from "../navegacao";
 import { useAvisar } from "./Avisos";
 import { JanelaInstalar, useInstalacao } from "./Instalar";
+import { MinhaConta } from "./MinhaConta";
 
 const ICONES: Record<string, string> = {
   inicio: "M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z",
@@ -169,6 +170,7 @@ export function Layout({ titulo, avisos, aoRecarregar, children }: { titulo: str
   const { periodo, setPeriodo } = usePeriodo();
   const [menuAberto, setMenuAberto] = useState(false);
   const [instalar, setInstalar] = useState(false);
+  const [conta, setConta] = useState(false);
   const inst = useInstalacao();
   const lateral = useRef<HTMLElement>(null);
   const u = DADOS.usuario!;
@@ -205,7 +207,7 @@ export function Layout({ titulo, avisos, aoRecarregar, children }: { titulo: str
             {DADOS.admin_link && <Link href="/admin" className={tela === "admin" ? "ativo" : ""}><Icone d={ICONES.admin} />Administração</Link>}
           </nav>
           <div className="rodape">
-            {u.nome}<br /><a href="/trocar-senha">Trocar senha</a> · <a href="/sair">Sair</a>
+            {u.nome}<br /><a href="#" onClick={(e) => { e.preventDefault(); setConta(true); }}>Minha conta</a> · <a href="/sair">Sair</a>
             {painelApp?.configurar && <><br /><a href="#" onClick={(e) => { e.preventDefault(); painelApp?.configurar?.(); }}>Trocar servidor</a></>}
           </div>
         </aside>
@@ -250,6 +252,7 @@ export function Layout({ titulo, avisos, aoRecarregar, children }: { titulo: str
         </button>
       </nav>
       {instalar && <JanelaInstalar fechar={() => setInstalar(false)} />}
+      {conta && <MinhaConta fechar={() => setConta(false)} />}
       <SemConexao />
     </>
   );

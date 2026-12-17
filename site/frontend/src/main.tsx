@@ -7,7 +7,7 @@ import { AvisosProvider } from "./componentes/Avisos";
 import { GavetaProvider } from "./componentes/Gaveta";
 import { DicaGrafico } from "./componentes/Graficos";
 import { Layout } from "./componentes/Layout";
-import { Login, TrocarSenha } from "./telas/Login";
+import { Codigo, Configurar, Esqueci, Login, Redefinir, TrocarSenha } from "./telas/Login";
 import Inicio from "./telas/Inicio";
 import Movimentos from "./telas/Movimentos";
 import Movimentacoes from "./telas/Movimentacoes";
@@ -50,6 +50,10 @@ function Painel() {
 function App() {
   if (DADOS.tela === "login") return <Login />;
   if (DADOS.tela === "trocar_senha") return <TrocarSenha />;
+  if (DADOS.tela === "codigo") return <Codigo />;
+  if (DADOS.tela === "configurar") return <Configurar />;
+  if (DADOS.tela === "esqueci") return <Esqueci />;
+  if (DADOS.tela === "redefinir") return <Redefinir />;
   return (
     <NavProvider>
       <PeriodoProvider>
