@@ -1139,3 +1139,31 @@ table.dados.classif tr.mudado td { background: var(--alerta-fundo); }
 .login-box.configurar-2fa { width: min(440px, 100%); }
 .login-box .conta-qr { align-self: center; }
 .login-box .conta-codigos { justify-content: center; }
+
+/* Fiscal · Notas emitidas: filtros rápidos, situação com bolinha, modelo e arquivos na linha */
+.filtros-rapidos { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 2px 0 12px; }
+.filtros-rapidos .sep { width: 1px; height: 20px; background: var(--borda); margin: 0 6px; }
+.chip-rapido { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 99px; cursor: pointer; font: inherit; font-size: 12.5px;
+  border: 1px solid var(--borda); background: transparent; color: var(--texto); transition: background .15s, border-color .15s; }
+.chip-rapido b { font-weight: 600; color: var(--texto-3); font-variant-numeric: tabular-nums; }
+.chip-rapido:hover { background: var(--superficie-2); }
+.chip-rapido.on { background: var(--acento); border-color: var(--acento); color: var(--acento-texto); font-weight: 600; }
+.chip-rapido.on b { color: inherit; opacity: .75; }
+.chip-rapido i, .tag.sit i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: inline-block; flex: none; }
+.chip-rapido i { background: var(--texto-3); }
+.chip-rapido.entrada i { background: var(--bom); }
+.chip-rapido.critico i { background: var(--critico); }
+.chip-rapido.atencao i { background: var(--alerta); }
+.chip-rapido.on i { background: currentColor; }
+.tag.sit { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px 2px 8px; font-weight: 600; }
+.modelo-doc { display: inline-block; font-size: 10.5px; font-weight: 700; letter-spacing: .02em; padding: 2px 7px; border-radius: 5px;
+  background: color-mix(in srgb, var(--serie-1) 16%, transparent); color: var(--serie-1); }
+.modelo-doc.nfce { background: color-mix(in srgb, var(--serie-7) 18%, transparent); color: var(--serie-7); }
+.modelo-doc.nfse { background: color-mix(in srgb, var(--serie-3) 18%, transparent); color: var(--serie-3); }
+.tabela-notas td.suave { color: var(--texto-3); }
+.tabela-notas td.num { font-weight: 600; }
+.arquivos-linha { display: inline-flex; gap: 4px; }
+.arquivos-linha button { font: inherit; font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 6px; cursor: pointer;
+  border: 1px solid var(--borda); background: var(--superficie-2); color: var(--texto-2); }
+.arquivos-linha button:hover:not(:disabled) { border-color: var(--acento); color: var(--acento); }
+.arquivos-linha button:disabled { opacity: .4; cursor: default; }

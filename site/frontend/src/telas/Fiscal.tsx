@@ -1,5 +1,5 @@
 // Fiscal: notas emitidas (NF-e, NFC-e e NFS-e), situação na SEFAZ / prefeitura, pendências e detalhes da nota.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { baixar, opcoesGerais, type Opcoes } from "../api";
 import { DADOS } from "../dados";
 import { F, fmtData } from "../formatos";
@@ -26,13 +26,16 @@ const SITUACOES = ["Em digitação", "Rejeitada", "Autorizada", "Cancelada", "De
 const COR_SIT: Record<string, string> = {
   Autorizada: "var(--serie-1)", Cancelada: "var(--serie-6)", Rejeitada: "var(--serie-8)", Denegada: "var(--serie-5)", "Em digitação": "var(--serie-4)", Inutilizada: "var(--serie-7)",
 };
-const CLASSE_SIT: Record<string, string> = { Autorizada: "entrada", Rejeitada: "critico", Denegada: "critico", "Em digitação": "atencao" };
+const CLASSE_SIT: Record<string, string> = { Autorizada: "entrada", Rejeitada: "critico", Denegada: "atencao", Cancelada: "critico", "Em digitação": "atencao" };
+const CLASSE_MOD: Record<string, string> = { "NF-e": "nfe", "NFC-e": "nfce", "NFS-e": "nfse", NFSE: "nfse" };
 const OCULTAR = ["IDMOV", "STATUS_MOV", "CODCFO", "COD_VERIFICACAO", "CANCELAMENTO", "JUSTIFICATIVA", "TIPO_MOV", "FILIAL", "CSTAT", "DOCUMENTO"];
-const ROTULOS = { SITUACAO: "Situação", AUTORIZACAO: "Autorização", CHAVE: "Chave de acesso", NUMERO: "Número", SERIE: "Série", CSTAT: "Código", CODTMV: "Tipo mov." };
+const ROTULOS = { SITUACAO: "Situação", AUTORIZACAO: "Autorização", CHAVE: "Chave de acesso", NUMERO: "Número", SERIE: "Série", CSTAT: "Código", CODTMV: "Tipo mov.", ARQUIVOS: "Arquivos" };
 
 const celula: Celula = (c, v) => {
-  if (c !== "SITUACAO" || !v) return null;
-  return { conteudo: <span className={"tag " + (CLASSE_SIT[v as string] || "")}>{v as string}</span> };
+  if (c === "SITUACAO" && v) return { conteudo: <span className={"tag sit " + (CLASSE_SIT[v as string] || "")}><i />{v as string}</span> };
+  if (c === "MODELO" && v) return { conteudo: <span className={"modelo-doc " + (CLASSE_MOD[v as string] || "")}>{v as string}</span> };
+  if (c === "CPF_CNPJ") return { conteudo: v as string, className: "suave" };
+  return null;
 };
 
 /** chave com espaços a cada 4 dígitos, como no DANFE */
@@ -103,6 +106,48 @@ function ArquivosNota({ idmov, nfse, sit }: { idmov: unknown; nfse: boolean; sit
   </div>;
 }
 
+/** botões XML e DANFE pequenos, dentro da linha da tabela (não abrem a nota) */
+function ArquivosLinha({ idmov, nfse, sit }: { idmov: unknown; nfse: boolean; sit: string }) {
+  const avisar = useAvisar();
+  const [ocupado, setOcupado] = useState("");
+  const ir = async (e: MouseEvent, tipo: string) => {
+    e.stopPropagation();
+    setOcupado(tipo);
+    try { await baixar(`/api/fiscal/${nfse ? "nfse" : "nfe"}/${idmov}/${tipo}`); }
+    catch (er) { avisar((er as Error).message); } finally { setOcupado(""); }
+  };
+  if (!idmov || sit === "Inutilizada") return null;
+  const danfe = COM_DANFE.includes(sit);
+  return <span className="arquivos-linha">
+    <button disabled={!!ocupado} onClick={(e) => ir(e, "xml")} title="Baixar o XML">{ocupado === "xml" ? "..." : "XML"}</button>
+    <button disabled={!!ocupado || !danfe} onClick={(e) => ir(e, "danfe")} title={danfe ? "Baixar o PDF" : "Nota não autorizada, sem PDF"}>
+      {ocupado === "danfe" ? "..." : nfse ? "DANFSe" : "DANFE"}</button>
+  </span>;
+}
+
+/** filtros rápidos (de um clique) sobre as notas já carregadas: por modelo e por situação */
+function FiltrosRapidos({ tabela, modelo, sit, setModelo, setSit }: {
+  tabela: DadosTabela; modelo: string; sit: string; setModelo: (m: string) => void; setSit: (s: string) => void;
+}) {
+  const im = tabela.colunas.indexOf("MODELO"), is = tabela.colunas.indexOf("SITUACAO");
+  const contar = (i: number, linhas: Linha[]) => {
+    const m = new Map<string, number>();
+    linhas.forEach((l) => { const k = String(l[i] || ""); if (k) m.set(k, (m.get(k) || 0) + 1); });
+    return [...m.entries()].sort((a, b) => b[1] - a[1]);
+  };
+  const mods = contar(im, tabela.linhas);
+  const sits = contar(is, modelo ? tabela.linhas.filter((l) => l[im] === modelo) : tabela.linhas);
+  if (im < 0 || is < 0) return null;
+  return <div className="filtros-rapidos">
+    <button className={"chip-rapido" + (!modelo ? " on" : "")} onClick={() => setModelo("")}>Todas <b>{F.inteiro(tabela.linhas.length)}</b></button>
+    {mods.map(([m, n]) => <button key={m} className={"chip-rapido" + (modelo === m ? " on" : "")} onClick={() => setModelo(modelo === m ? "" : m)}>
+      {m} <b>{F.inteiro(n)}</b></button>)}
+    <span className="sep" />
+    {sits.map(([x, n]) => <button key={x} className={"chip-rapido " + (CLASSE_SIT[x] || "") + (sit === x ? " on" : "")} onClick={() => setSit(sit === x ? "" : x)}>
+      <i />{x} <b>{F.inteiro(n)}</b></button>)}
+  </div>;
+}
+
 /** menu "Baixar notas": .zip com o XML e/ou o DANFE de todas as notas do filtro */
 function BaixarNotas({ f }: { f: Filtros }) {
   const avisar = useAvisar();
@@ -138,6 +183,25 @@ export default function Fiscal() {
   const ini = f.form.ini || d?.periodo[0] || "", fim = f.form.fim || d?.periodo[1] || "";
   const abrirNota = (r: Linha, cols: string[]) => g.abrir({ titulo: tituloNota(r, cols), corpo: <Nota linha={r} cols={cols} /> });
   const k = d?.kpis;
+  const [rapModelo, setRapModelo] = useState(""), [rapSit, setRapSit] = useState("");
+  useEffect(() => { setRapModelo(""); setRapSit(""); }, [d]);
+  const tabela = useMemo<DadosTabela | null>(() => {
+    const t = d?.tabela;
+    if (!t) return null;
+    const im = t.colunas.indexOf("MODELO"), is = t.colunas.indexOf("SITUACAO"), ii = t.colunas.indexOf("IDMOV");
+    const linhas = t.linhas.filter((l) => (!rapModelo || l[im] === rapModelo) && (!rapSit || l[is] === rapSit));
+    // coluna "Arquivos" logo depois do Valor (ou no fim): guarda [idmov, nfse, situação] para os botões
+    const iv = t.colunas.indexOf("VALOR"), pos = iv >= 0 ? iv + 1 : t.colunas.length;
+    const com = <T,>(a: T[], x: T) => [...a.slice(0, pos), x, ...a.slice(pos)];
+    return { colunas: com(t.colunas, "ARQUIVOS"), linhas: linhas.map((l) => com(l, ii >= 0 ? [l[ii], String(l[im]).startsWith("NFS"), String(l[is])] : null)) };
+  }, [d, rapModelo, rapSit]);
+  const celulaNotas: Celula = (c, v, l) => {
+    if (c === "ARQUIVOS") {
+      const a = v as [unknown, boolean, string] | null;
+      return { conteudo: a ? <ArquivosLinha idmov={a[0]} nfse={a[1]} sit={a[2]} /> : null };
+    }
+    return celula(c, v, l);
+  };
 
   return (
     <div className={carregando ? "carregando" : ""} style={{ display: "contents" }}>
@@ -156,6 +220,8 @@ export default function Fiscal() {
           { rotulo: "Notas autorizadas", valor: F.inteiro(k.autorizadas), detalhe: `de ${F.inteiro(k.qtd)} no filtro · ${fmtData(d!.periodo[0])} a ${fmtData(d!.periodo[1])}` },
           { rotulo: "Canceladas", valor: F.inteiro(k.canceladas),
             detalhe: [F.moeda(k.valor_cancelado), k.denegadas ? `${k.denegadas} denegada(s)` : "", k.inutilizadas ? `${k.inutilizadas} inutilizada(s)` : ""].filter(Boolean).join(" · ") },
+          { rotulo: "Ticket médio", valor: k.autorizadas ? F.compacto(k.valor_autorizado / k.autorizadas, true) : "-",
+            detalhe: k.autorizadas ? `${F.moeda(k.valor_autorizado / k.autorizadas)} por nota autorizada` : "Nenhuma nota autorizada" },
           { rotulo: "Com pendência", valor: F.inteiro(k.pendencias), classe: k.pendencias ? "critico" : "",
             detalhe: k.pendencias ? [[k.rejeitadas, "rejeitada(s)"], [k.digitacao, "em digitação"]]
               .filter(([n]) => n).map(([n, t]) => `${n} ${t}`).join(" · ") : "Nenhuma nota parada" },
@@ -195,8 +261,9 @@ export default function Fiscal() {
         <div className="cartao c12">
           <div className="cartao-cab"><h2>Notas emitidas <span className="sub">· clique em uma nota para ver chave, protocolo e itens</span></h2>
             <BaixarNotas f={f} /><Exportar url="/api/fiscal" f={f} extra={grade.param} /></div>
-          <div><Tabela dados={d?.tabela || null} truncado={d?.truncado} ocultar={OCULTAR} rotulos={ROTULOS} celula={celula} grade={grade}
-            onClick={(r, cols) => abrirNota(r, cols)} /></div>
+          {d?.tabela && <FiltrosRapidos tabela={d.tabela} modelo={rapModelo} sit={rapSit} setModelo={(m) => { setRapModelo(m); setRapSit(""); }} setSit={setRapSit} />}
+          <div className="tabela-notas"><Tabela dados={tabela} truncado={d?.truncado} ocultar={OCULTAR} rotulos={ROTULOS} celula={celulaNotas} grade={grade}
+            onClick={(r, cols) => { const a = cols.indexOf("ARQUIVOS"); abrirNota(r.filter((_, i) => i !== a), cols.filter((_, i) => i !== a)); }} /></div>
         </div>
       </div>
     </div>
