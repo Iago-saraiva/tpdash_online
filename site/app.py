@@ -242,6 +242,10 @@ def cabecalhos_seguranca(resp):
 def carregar_usuario():
     g.usuario = None
     uid = session.get("uid")
+    if uid and DOIS_FATORES_OBRIGATORIO and not session.get("mfa"):
+        # sessão aberta sem o código do celular (antes da 2ª etapa virar obrigatória): pede o login de novo
+        session.clear()
+        uid = None
     if uid and not session.get("lembrar"):
         agora = time.time()
         if agora - session.get("visto", agora) > CFG["timeout_minutos"] * 60:
@@ -531,21 +535,23 @@ def login():
     info = {"redefinida": "Senha alterada. Entre com a nova senha.",
             "expirou": "O tempo para digitar o código acabou. Entre de novo."}.get(request.args.get("aviso", ""))
     if _react():
-        return _spa("login", "Entrar", erro=erro, info=info, empresa=CFG["nome_empresa"], lembrar=CFG["lembrar_dias"] > 0,
+        return _spa("login", "Entrar", erro=erro, info=info, empresa=CFG["nome_empresa"], lembrar=CFG["lembrar_dias"] > 0 and not DOIS_FATORES_OBRIGATORIO,
                     bancos_login=lista, banco_sel=banco_sel, esqueci=envio_email.pronto())
     return render_template("login.html", erro=erro, empresa=CFG["nome_empresa"], lembrar=CFG["lembrar_dias"] > 0,
                            bancos=lista, banco_sel=banco_sel)
 
 
-def _entrar(u, escolhido, lembrar, destino):
+def _entrar(u, escolhido, lembrar, destino, mfa=False):
     """Abre a sessão do usuário (depois da senha e, se ligada, da verificação em duas etapas)."""
     session.clear()
     session.permanent = True
     session["uid"] = u["id"]
     session["banco"] = escolhido
     session["visto"] = time.time()
-    if lembrar:
+    if lembrar and not DOIS_FATORES_OBRIGATORIO:
         session["lembrar"] = True
+    if mfa:
+        session["mfa"] = True
     g.banco_id = escolhido
     usuarios.registrar(u["login"], "login", " · ".join(x for x in (
         f"IP {request.remote_addr or '?'}", _CFGS[escolhido]["nome_empresa"] if escolhido and escolhido in _CFGS and len(_CFGS) > 1 else "") if x))
@@ -584,7 +590,7 @@ def login_codigo():
                 if tipo == "recuperacao":
                     usuarios.registrar(u["login"], "usou código de recuperação",
                                        f"restam {usuarios.codigos_restantes(u['id'])}")
-                return _entrar(u, pre["banco"], pre["lembrar"], pre["destino"])
+                return _entrar(u, pre["banco"], pre["lembrar"], pre["destino"], mfa=True)
             pre["erros"] = pre.get("erros", 0) + 1
             usuarios.registrar(u["login"] if u else "?", "código de verificação errado", f"IP {request.remote_addr or '?'}")
             time.sleep(0.8)
@@ -620,7 +626,7 @@ def login_configurar():
         return redirect(url_for("login"))
     if pre.get("codigos"):                   # já ativou: só falta confirmar que guardou os códigos
         if request.method == "POST" and request.form.get("csrf") == session.get("csrf"):
-            return _entrar(u, pre["banco"], pre["lembrar"], pre["destino"])
+            return _entrar(u, pre["banco"], pre["lembrar"], pre["destino"], mfa=True)
         return _spa("configurar", "Verificação em duas etapas", codigos=pre["codigos"])
     erro = None
     if request.method == "POST":
@@ -750,38 +756,42 @@ def api_conta_email():
     return jsonify(ok=True, email=email or "")
 
 
+# O segredo novo vai e volta assinado pelo servidor, e não fica no cookie da sessão: com o dash aberto,
+# outras requisições em paralelo regravam o cookie e o segredo se perdia ("Comece de novo").
+def _assinador_totp():
+    from itsdangerous import URLSafeTimedSerializer
+    return URLSafeTimedSerializer(app.secret_key, salt="tpdash-totp-novo")
+
+
 @app.route("/api/conta/2fa/iniciar", methods=["POST"])
 @exige()
 def api_conta_2fa_iniciar():
-    import totp
-    session["totp_novo"] = totp.novo_segredo()
-    return jsonify(segredo=session["totp_novo"])
+    import base64
 
-
-@app.route("/api/conta/2fa/qr.svg")
-@exige()
-def api_conta_2fa_qr():
     import qr
     import totp
-    segredo = session.get("totp_novo")
-    if not segredo:
-        abort(404)
-    r = Response(qr.svg(totp.uri(segredo, g.usuario["login"])), mimetype="image/svg+xml")
-    r.headers["Cache-Control"] = "no-store"
-    return r
+    segredo = totp.novo_segredo()
+    svg = qr.svg(totp.uri(segredo, g.usuario["login"]))
+    return jsonify(segredo=segredo, token=_assinador_totp().dumps({"u": g.usuario["id"], "s": segredo}),
+                   qr="data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode())
 
 
 @app.route("/api/conta/2fa/ativar", methods=["POST"])
 @exige()
 def api_conta_2fa_ativar():
-    segredo = session.get("totp_novo")
-    if not segredo:
-        return jsonify(erro="Comece de novo: clique em Ativar."), 400
+    from itsdangerous import BadData
+    dados = request.get_json(silent=True) or {}
     try:
-        codigos = usuarios.ativar_totp(g.usuario["id"], segredo, (request.get_json(silent=True) or {}).get("codigo", ""))
+        t = _assinador_totp().loads(str(dados.get("token") or ""), max_age=PRAZO_CONFIGURAR)
+    except BadData:
+        t = None
+    if not t or t.get("u") != g.usuario["id"]:
+        return jsonify(erro="O tempo para cadastrar acabou. Clique em Ativar de novo."), 400
+    try:
+        codigos = usuarios.ativar_totp(g.usuario["id"], t["s"], dados.get("codigo", ""))
     except ValueError as e:
         return jsonify(erro=str(e)), 400
-    session.pop("totp_novo", None)
+    session["mfa"] = True
     usuarios.registrar(g.usuario["login"], "ligou a verificação em duas etapas")
     return jsonify(ok=True, codigos=codigos)
 

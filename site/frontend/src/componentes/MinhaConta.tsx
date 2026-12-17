@@ -13,6 +13,7 @@ export function MinhaConta({ fechar }: { fechar: () => void }) {
   const [senhaEmail, setSenhaEmail] = useState("");
   const [etapa, setEtapa] = useState<"" | "qr" | "codigos" | "desligar">("");
   const [segredo, setSegredo] = useState("");
+  const [novo, setNovo] = useState({ token: "", qr: "" });
   const [codigo, setCodigo] = useState("");
   const [codigos, setCodigos] = useState<string[]>([]);
   const [senha2fa, setSenha2fa] = useState("");
@@ -30,11 +31,11 @@ export function MinhaConta({ fechar }: { fechar: () => void }) {
     setSenhaEmail(""); setOk(r.email ? "E-mail salvo." : "E-mail apagado."); await carregar();
   });
   const iniciar = () => fazer(async () => {
-    const r = await api<{ segredo: string }>("/api/conta/2fa/iniciar", {});
-    setSegredo(r.segredo); setCodigo(""); setEtapa("qr");
+    const r = await api<{ segredo: string; token: string; qr: string }>("/api/conta/2fa/iniciar", {});
+    setSegredo(r.segredo); setNovo({ token: r.token, qr: r.qr }); setCodigo(""); setEtapa("qr");
   });
   const ativar = () => fazer(async () => {
-    const r = await api<{ codigos: string[] }>("/api/conta/2fa/ativar", { codigo });
+    const r = await api<{ codigos: string[] }>("/api/conta/2fa/ativar", { codigo, token: novo.token });
     setCodigos(r.codigos); setEtapa("codigos"); await carregar();
   });
   const desligar = () => fazer(async () => {
@@ -68,7 +69,7 @@ export function MinhaConta({ fechar }: { fechar: () => void }) {
               <li>Instale um aplicativo autenticador no celular (Google Authenticator, Microsoft Authenticator ou outro).</li>
               <li>No aplicativo, adicione uma conta lendo este QR Code:</li>
             </ol>
-            <img className="conta-qr" src={`/api/conta/2fa/qr.svg?s=${segredo.slice(0, 6)}`} alt="QR Code para o aplicativo autenticador" width={200} height={200} />
+            <img className="conta-qr" src={novo.qr} alt="QR Code para o aplicativo autenticador" width={200} height={200} />
             <p className="nota">Sem câmera? Digite a chave no aplicativo: <code className="conta-chave">{segredo.replace(/(.{4})/g, "$1 ").trim()}</code></p>
             <ol className="conta-passos" start={3}><li>Digite o código de 6 dígitos que aparece no aplicativo:</li></ol>
             <div className="conta-linha">
@@ -87,7 +88,7 @@ export function MinhaConta({ fechar }: { fechar: () => void }) {
               <button className="btn primario" onClick={() => setEtapa("")}>Já guardei</button>
             </div>
           </> : c.totp_ativo ? <>
-            <p><span className="tag entrada">Ligada</span> Ao entrar num aparelho novo, o TP DASH pede o código do aplicativo.
+            <p><span className="tag entrada">Ligada</span> Toda vez que você entrar, o TP DASH pede o código do aplicativo.
               Códigos de recuperação restantes: <strong>{c.restantes}</strong>.
               {c.obrigatorio && " Ela é obrigatória para todos os usuários."} "Trocar de celular" gera um QR Code e códigos de recuperação novos.</p>
             {etapa === "desligar" ? <div className="conta-linha">
@@ -100,7 +101,7 @@ export function MinhaConta({ fechar }: { fechar: () => void }) {
               {!c.obrigatorio && <button className="btn" onClick={() => setEtapa("desligar")}>Desligar</button>}
             </div>}
           </> : <>
-            <p>Além da senha, pede um código do aplicativo autenticador do celular ao entrar num aparelho novo.
+            <p>Além da senha, pede um código do aplicativo autenticador do celular toda vez que você entrar.
               Protege a conta mesmo que alguém descubra a senha.</p>
             <button className="btn primario" onClick={iniciar} disabled={ocupado}>Ativar</button>
           </>}
