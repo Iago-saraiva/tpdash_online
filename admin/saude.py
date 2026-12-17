@@ -1,7 +1,11 @@
 """Saúde das empresas no TP DASH ADMIN: o que está com problema em cada uma e o aviso por e-mail
 quando o agente de uma empresa para de falar com o site.
 
-E-mail (variáveis de ambiente no Render; sem elas o aviso fica desligado e o painel mostra isso):
+E-mail (variáveis de ambiente no Render; sem elas o aviso fica desligado e o painel mostra isso).
+Com TPDASH_BREVO_CHAVE o envio vai pela API do Brevo (HTTPS, funciona no plano Free do Render, que bloqueia
+as portas de SMTP); sem ela, vai pelo SMTP abaixo.
+  TPDASH_BREVO_CHAVE=xkeysib-...      chave de API do Brevo (opcional)
+  TPDASH_BREVO_REMETENTE=a@x.com      remetente validado no Brevo (padrão: TPDASH_SMTP_DE / TPDASH_SMTP_USUARIO)
   TPDASH_SMTP_HOST=smtp.gmail.com     servidor de envio
   TPDASH_SMTP_PORTA=587               587 (STARTTLS) ou 465 (SSL)
   TPDASH_SMTP_USUARIO=...             login do e-mail que envia
@@ -14,11 +18,16 @@ A verificação roda logo depois do batimento do site (a cada 30 min), quando o 
 não acorda o Neon por conta própria.
 """
 import datetime as dt
+import json
 import os
+import re
 import smtplib
 import ssl
 import time
+import urllib.error
+import urllib.request
 from email.message import EmailMessage
+from email.utils import parseaddr
 
 CHAVE_ENVIADOS = ("_tpdash", "alertas_agentes")    # (empresa_id, chave) em config_empresa
 
@@ -37,7 +46,13 @@ def minutos_alerta():
 def config_email():
     para = [x.strip() for x in _env("TPDASH_ALERTA_EMAILS").replace(";", ",").split(",") if x.strip()]
     host = _env("TPDASH_SMTP_HOST")
-    return {"ligado": bool(host and para), "host": host, "para": para, "minutos": minutos_alerta()}
+    via = "brevo" if _env("TPDASH_BREVO_CHAVE") else ("smtp" if host else "")
+    return {"ligado": bool(via and para), "via": via, "host": host, "para": para, "minutos": minutos_alerta()}
+
+
+def envio_pronto():
+    """Há como mandar e-mail (Brevo ou SMTP), mesmo sem a lista de quem recebe os avisos?"""
+    return bool(_env("TPDASH_BREVO_CHAVE") or _env("TPDASH_SMTP_HOST"))
 
 
 def tempo(seg):
@@ -104,29 +119,85 @@ def versao_mais_nova(empresas):
 
 
 # ------------------------------------------------------------------ aviso por e-mail
-def enviar(assunto, texto, cfg=None):
-    cfg = cfg or config_email()
-    if not cfg["ligado"]:
-        return False
+class ErroEnvio(Exception):
+    """Falha ao mandar o e-mail, com uma mensagem que dá para mostrar na tela."""
+
+
+def _remetente():
+    nome, email = parseaddr(_env("TPDASH_BREVO_REMETENTE") or _env("TPDASH_SMTP_DE") or _env("TPDASH_SMTP_USUARIO"))
+    return nome or "TP DASH", email
+
+
+def _brevo(assunto, texto, para):
+    nome, email = _remetente()
+    if not email:
+        raise ErroEnvio("Falta o remetente: crie TPDASH_BREVO_REMETENTE com um e-mail validado no Brevo.")
+    corpo = json.dumps({"sender": {"name": nome, "email": email}, "to": [{"email": x} for x in para],
+                        "subject": assunto, "textContent": texto}).encode("utf-8")
+    req = urllib.request.Request("https://api.brevo.com/v3/smtp/email", data=corpo, method="POST", headers={
+        "api-key": _env("TPDASH_BREVO_CHAVE"), "Content-Type": "application/json", "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            r.read()
+    except urllib.error.HTTPError as e:
+        try:
+            msg = json.loads(e.read().decode("utf-8", "replace")).get("message") or ""
+        except Exception:  # noqa: BLE001
+            msg = ""
+        if e.code == 401:
+            raise ErroEnvio("O Brevo recusou a chave de API (TPDASH_BREVO_CHAVE). Confira se ela foi copiada inteira "
+                            "e se o IP não está bloqueado em Brevo > Segurança > IPs autorizados.") from e
+        if "sender" in msg.lower():
+            raise ErroEnvio(f"O Brevo não aceitou o remetente {email}: ele precisa estar validado em Brevo > Remetentes. "
+                            f"({msg[:150]})") from e
+        raise ErroEnvio(f"O Brevo devolveu erro {e.code}: {msg[:200] or e.reason}") from e
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise ErroEnvio(f"Não consegui falar com o Brevo: {getattr(e, 'reason', e)}") from e
+
+
+def _smtp(assunto, texto, para, host):
     porta = int(_env("TPDASH_SMTP_PORTA", "587") or 587)
-    usuario, senha = _env("TPDASH_SMTP_USUARIO"), os.environ.get("TPDASH_SMTP_SENHA") or ""
+    usuario, senha = _env("TPDASH_SMTP_USUARIO"), re.sub(r"\s", "", os.environ.get("TPDASH_SMTP_SENHA") or "")
     msg = EmailMessage()
     msg["Subject"] = assunto
     msg["From"] = _env("TPDASH_SMTP_DE") or usuario
-    msg["To"] = ", ".join(cfg["para"])
+    msg["To"] = ", ".join(para)
     msg.set_content(texto)
     ctx = ssl.create_default_context()
-    if porta == 465:
-        with smtplib.SMTP_SSL(cfg["host"], porta, context=ctx, timeout=30) as s:
-            if usuario:
-                s.login(usuario, senha)
-            s.send_message(msg)
+    try:
+        if porta == 465:
+            with smtplib.SMTP_SSL(host, porta, context=ctx, timeout=15) as s:
+                if usuario:
+                    s.login(usuario, senha)
+                s.send_message(msg)
+        else:
+            with smtplib.SMTP(host, porta, timeout=15) as s:
+                s.starttls(context=ctx)
+                if usuario:
+                    s.login(usuario, senha)
+                s.send_message(msg)
+    except smtplib.SMTPAuthenticationError as e:
+        raise ErroEnvio("O servidor de e-mail recusou o usuário ou a senha (no Gmail, use uma senha de app).") from e
+    except (TimeoutError, ConnectionError, OSError) as e:
+        if isinstance(e, smtplib.SMTPException):
+            raise ErroEnvio(f"O servidor de e-mail recusou o envio: {e}") from e
+        raise ErroEnvio(f"Não consegui conectar em {host}:{porta} ({e}). No plano Free do Render as portas de "
+                        "e-mail são bloqueadas: use o Brevo (TPDASH_BREVO_CHAVE).") from e
+    except smtplib.SMTPException as e:
+        raise ErroEnvio(f"O servidor de e-mail recusou o envio: {e}") from e
+
+
+def enviar(assunto, texto, cfg=None, para=None):
+    """Manda o e-mail pelo Brevo (se houver chave) ou pelo SMTP. Sem `para`, vai para quem recebe os avisos.
+    Devolve False se o envio não está configurado; ErroEnvio se tentou e falhou."""
+    cfg = cfg or config_email()
+    para = list(para or cfg["para"])
+    if not para or not cfg["via"]:
+        return False
+    if cfg["via"] == "brevo":
+        _brevo(assunto, texto, para)
     else:
-        with smtplib.SMTP(cfg["host"], porta, timeout=30) as s:
-            s.starttls(context=ctx)
-            if usuario:
-                s.login(usuario, senha)
-            s.send_message(msg)
+        _smtp(assunto, texto, para, cfg["host"])
     return True
 
 

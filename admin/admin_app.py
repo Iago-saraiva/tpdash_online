@@ -355,7 +355,7 @@ def api_empresas():
         return jsonify(ok=True, id=eid)
     cfg = saude.config_email()
     return jsonify(empresas=_empresas_com_estado(), banco=_uso_banco(),
-                   alertas={"ligado": cfg["ligado"], "para": cfg["para"], "minutos": cfg["minutos"],
+                   alertas={"ligado": cfg["ligado"], "via": cfg["via"], "para": cfg["para"], "minutos": cfg["minutos"],
                             "junto": _site_junto() is not None})
 
 
@@ -365,13 +365,16 @@ def api_alertas_teste():
     """Manda um e-mail de teste para quem recebe os avisos."""
     cfg = saude.config_email()
     if not cfg["ligado"]:
-        return jsonify(erro="Aviso por e-mail desligado: faltam as variáveis TPDASH_SMTP_HOST e TPDASH_ALERTA_EMAILS."), 400
+        return jsonify(erro="Aviso por e-mail desligado: faltam as variáveis TPDASH_ALERTA_EMAILS e TPDASH_BREVO_CHAVE "
+                             "(ou TPDASH_SMTP_HOST)."), 400
     try:
         saude.enviar("TP DASH: teste do aviso por e-mail",
                      f"Teste enviado por {g.usuario['login']} pelo TP DASH ADMIN. Se chegou, os avisos de agente parado "
                      f"(mais de {cfg['minutos']} min sem contato) vão chegar aqui.", cfg)
+    except saude.ErroEnvio as e:
+        return jsonify(erro=str(e)), 400
     except Exception as e:  # noqa: BLE001
-        return jsonify(erro=f"Não consegui enviar: {e}"), 502
+        return jsonify(erro=f"Não consegui enviar: {e}"), 400
     usuarios.registrar(g.usuario["login"], "testou o aviso por e-mail", ", ".join(cfg["para"]))
     return jsonify(ok=True, para=cfg["para"])
 

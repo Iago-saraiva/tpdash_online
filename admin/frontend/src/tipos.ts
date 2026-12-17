@@ -45,7 +45,7 @@ export interface Empresa {
 
 export interface Problema { nivel: "critico" | "alerta" | "info"; texto: string }
 
-export interface Alertas { ligado: boolean; para: string[]; minutos: number; junto: boolean }
+export interface Alertas { ligado: boolean; via: string; para: string[]; minutos: number; junto: boolean }
 
 export interface Usuario {
   id: number;

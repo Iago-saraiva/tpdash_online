@@ -1,4 +1,5 @@
 // Saúde das empresas: o que precisa de atenção agora (agente parado, cópia velha, erros), em ordem de gravidade.
+import { useState } from "react";
 import { api } from "../api";
 import type { Alertas, Empresa, Problema } from "../tipos";
 
@@ -16,6 +17,12 @@ export const pior = (e: Empresa): Problema["nivel"] | null =>
   (e.problemas || []).reduce<Problema["nivel"] | null>((m, p) => (m === null || PESO[p.nivel] < PESO[m] ? p.nivel : m), null);
 
 export default function Saude({ empresas, alertas, onEscolher, agir }: Props) {
+  const [testando, setTestando] = useState(false);
+  const testar = async () => {
+    setTestando(true);
+    await agir(() => api("/api/alertas/teste", {}), `E-mail de teste enviado para ${alertas?.para.join(", ")}. Confira a caixa de entrada e o spam.`);
+    setTestando(false);
+  };
   const linhas = empresas
     .flatMap((e) => (e.problemas || []).map((p) => ({ e, p })))
     .sort((a, b) => PESO[a.p.nivel] - PESO[b.p.nivel] || a.e.nome.localeCompare(b.e.nome));
@@ -50,11 +57,12 @@ export default function Saude({ empresas, alertas, onEscolher, agir }: Props) {
           Aviso por e-mail <strong>ligado</strong>: agente parado há mais de {alertas.minutos} min avisa{" "}
           <strong>{alertas.para.join(", ")}</strong> (conferido a cada 30 min).{" "}
           {!alertas.junto && "Só funciona no TP DASH online (Render). "}
-          <button className="btn pequeno" type="button"
-            onClick={() => agir(() => api("/api/alertas/teste", {}), "E-mail de teste enviado.")}>Enviar e-mail de teste</button>
+          Envio pelo <strong>{alertas.via === "brevo" ? "Brevo" : "SMTP"}</strong>.{" "}
+          <button className="btn pequeno" type="button" disabled={testando} onClick={testar}>
+            {testando ? "Enviando..." : "Enviar e-mail de teste"}</button>
         </> : <>
-          Aviso por e-mail <strong>desligado</strong>. Para ligar, crie no Render as variáveis TPDASH_SMTP_HOST, TPDASH_SMTP_PORTA,
-          TPDASH_SMTP_USUARIO, TPDASH_SMTP_SENHA e TPDASH_ALERTA_EMAILS.
+          Aviso por e-mail <strong>desligado</strong>. Para ligar, crie no Render TPDASH_ALERTA_EMAILS (quem recebe) e
+          TPDASH_BREVO_CHAVE com TPDASH_BREVO_REMETENTE (Brevo) ou as variáveis TPDASH_SMTP_... (servidor de e-mail).
         </>}
       </div>
     </>
